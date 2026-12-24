@@ -729,10 +729,7 @@ fn valid_branch_path(branch: &str) -> bool {
 }
 
 fn default_branch(agent: &str) -> String {
-    format!(
-        "agent/{agent}/{}",
-        chrono::Utc::now().format("%Y%m%d-%H%M")
-    )
+    format!("agent/{agent}/{}", chrono::Utc::now().format("%Y%m%d-%H%M"))
 }
 
 // ── Home provisioning ───────────────────────────────────────────────────
@@ -765,7 +762,8 @@ fn provision_home(home: &Path) -> Result<(), String> {
 
 fn git_bypass_cmd(git: &str) -> Command {
     let mut cmd = Command::new(git);
-    cmd.env("AGENTIC_GIT_BYPASS", "1").env("AGEND_GIT_BYPASS", "1");
+    cmd.env("AGENTIC_GIT_BYPASS", "1")
+        .env("AGEND_GIT_BYPASS", "1");
     cmd
 }
 
@@ -918,7 +916,9 @@ fn check_reuse(
     // launch a new task into an unfinished transaction, even via plain run.
     if matches!(mode, marker::Mode::Reuse) {
         if let Err(reason) = drafts::repair::idle(git, requested_worktree) {
-            return Some(Err(format!("{reason}. Resolve the pending draft repair before launch.")));
+            return Some(Err(format!(
+                "{reason}. Resolve the pending draft repair before launch."
+            )));
         }
     }
     let wt_common = git_common_dir(git, requested_worktree);
@@ -943,8 +943,7 @@ fn check_reuse(
 const HOOK_PREPARE_COMMIT_MSG: &str = include_str!("../assets/hooks/prepare-commit-msg");
 const HOOK_REFERENCE_TRANSACTION: &str = include_str!("../assets/hooks/reference-transaction");
 #[cfg(windows)]
-const HOOK_PREPARE_COMMIT_MSG_PS1: &str =
-    include_str!("../assets/hooks/prepare-commit-msg.ps1");
+const HOOK_PREPARE_COMMIT_MSG_PS1: &str = include_str!("../assets/hooks/prepare-commit-msg.ps1");
 
 /// Amended step 6: `extensions.worktreeConfig` is a repo-wide switch (must
 /// land in the SHARED config), `core.hooksPath` is set `--worktree`-scoped so
@@ -1144,7 +1143,10 @@ fn run_cmd(raw_args: &[String]) -> ! {
     }
 
     // Step 4: worktree (branch/base defaults + Δ4 reuse-or-fresh decision).
-    let branch = parsed.branch.clone().unwrap_or_else(|| default_branch(&agent));
+    let branch = parsed
+        .branch
+        .clone()
+        .unwrap_or_else(|| default_branch(&agent));
     let base = parsed.base.clone().unwrap_or_else(|| "HEAD".to_string());
     if !valid_branch_path(&branch) {
         eprintln!("agentic-git: run: invalid --branch path");
@@ -1413,10 +1415,13 @@ fn run_cmd(raw_args: &[String]) -> ! {
     }
     if let Some(job) = &job {
         if let Err(reason) = job.finish(&home, child_exit, !rejected, code) {
-            eprintln!("agentic-git: {} [{reason}]", output::text(
-                "Dispatch result unavailable. Hold further attempts.",
-                "派工結果無法確認。請暫停重試。",
-            ));
+            eprintln!(
+                "agentic-git: {} [{reason}]",
+                output::text(
+                    "Dispatch result unavailable. Hold further attempts.",
+                    "派工結果無法確認。請暫停重試。",
+                )
+            );
             if code == 0 {
                 code = drafts::REJECTED;
             }

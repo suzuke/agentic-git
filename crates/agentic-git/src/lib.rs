@@ -27,6 +27,10 @@ use agentic_git_core::{binding, integrity_core, protected_refs};
 /// has zero false-trip risk while containing a self-resolution spawn storm.
 const MAX_SHIM_DEPTH: u32 = 3;
 
+// Set by run, never required of legacy embedders. This expectation can
+// invalidate an assignment, but never grants access without a signed binding.
+const RUN_WORKTREE: &str = "AGENTIC_GIT_RUN_WORKTREE";
+
 /// Legacy (agend-terminal) name for a given `AGENTIC_GIT_*` env var, if any.
 /// The shim was extracted from agend-terminal's `agend-git`; it keeps reading
 /// the legacy names as a fallback so an existing fleet can adopt this binary
@@ -73,6 +77,7 @@ fn shim_depth() -> u32 {
 /// Session mode (argv[0] dispatch, Δ1): CLI surface lives in its own module so
 /// `main.rs` churn stays minimal and shim-mode's existing body is untouched.
 mod cli;
+mod output;
 
 /// P2 recovery layer (issue #4): pre-destructive-op snapshots, push guard,
 /// and lazy prune — lives in its own module for the same reason `cli` does.
@@ -200,7 +205,7 @@ fn shim_main() {
     let agent = env_compat("AGENTIC_GIT_AGENT").unwrap_or_default();
     let home = env_compat("AGENTIC_GIT_HOME").unwrap_or_default();
 
-    if agent.is_empty() || home.is_empty() {
+    if agent.is_empty() && env::var_os(RUN_WORKTREE).is_none() {
         // #2234 defect#2: a NON-agent caller (no AGENTIC_GIT_AGENT) early-exits
         // here to the TERMINAL `exec_real_git` BEFORE reaching `classify` — so a
         // canonical-HEAD-touching `git checkout|switch <branch>` (e.g.
@@ -220,8 +225,7 @@ fn shim_main() {
         // design promises is dead code. `maybe_snapshot` is a no-op unless the
         // op is destructive AND snapshots are enabled, so this only fires on a
         // consented opt-in; it snapshots to the repo's own refs (no home
-        // needed), with who=noagent, and is additive + fail-open — the
-        // passthrough `exec_real_git` below is unchanged.
+        // needed), with who=noagent. Strict mode can refuse the operation.
         if let Some(idx) = subcommand_index(&args) {
             let dir = effective_cwd_through_globals(&args, idx);
             snapshot::maybe_snapshot(&args, &dir, &home, &agent);
@@ -253,13 +257,16 @@ fn shim_main() {
         None => &args,
     };
 
+    // Resolve git's effective directory once. Both the cross-agent boundary and
+    // foreign-repo routing must evaluate the explicit leading `-C` target, not
+    // the process cwd that git will replace before running the subcommand.
+    let effective_target = effective_cwd_through_globals(&args, sub_idx.unwrap_or(args.len()));
+
     // Arch14: cross-agent sibling read boundary. A bound agent whose effective
     // read target (cwd or leading -C) is another agent's daemon-managed
     // same-source worktree must fail loudly — never silently return fabricated
     // data via ChdirPass or leak the target's real data via Passthrough.
     if is_bound(&binding) {
-        let effective_target =
-            effective_cwd_through_globals(&args, sub_idx.unwrap_or(args.len()));
         if let Some(target_agent) =
             detect_cross_agent_sibling_target(&agent, &binding, &effective_target)
         {
@@ -331,24 +338,32 @@ fn shim_main() {
     // are interactive shells with no such env. Used by classify's
     // canonical-checkout gate to prevent reviewer-style PR-inspection
     // from polluting canonical worktrees with stale refs.
-    let is_agent_caller = env_compat_os("AGENTIC_GIT_AGENT").is_some();
+    let is_agent_caller =
+        env_compat_os("AGENTIC_GIT_AGENT").is_some() || env::var_os(RUN_WORKTREE).is_some();
 
-    // #1463 (A): a bound agent's mutating command whose cwd is a FOREIGN git
-    // repo (separate object store — e.g. a test scratch repo) should operate on
-    // THAT repo, not be redirected into the worktree. Post-process the classify
-    // result so the (unchanged, unit-tested) `classify` stays cwd-agnostic.
-    let action = apply_foreign_repo_passthrough(
-        classify_argv(
-            &args,
-            &binding,
-            parent_is_gh,
-            canonical_cwd,
-            is_agent_caller,
-        ),
-        subcommand,
-        norm_args,
-        cwd_is_foreign_repo(&binding),
+    // #1463/#3498: a bound agent's mutating command whose effective target is a
+    // FOREIGN git repo (separate object store — e.g. a test scratch repo) should
+    // operate on THAT repo, not be redirected into the worktree. The effective
+    // target includes leading `-C`; env-based retargets still fail closed.
+    let action = classify_argv(
+        &args,
+        &binding,
+        parent_is_gh,
+        canonical_cwd,
+        is_agent_caller,
     );
+    let globals = &args[..sub_idx.unwrap_or(0)];
+    let foreign = target_is_foreign_repo(&binding, &effective_target);
+    // A foreign cwd is insufficient if the command also redirects the index
+    // or Git directory. Validate these before allowing foreign passthrough.
+    let (action, path_directory) =
+        match bound_path_directory(&action, norm_args, globals, &effective_target, foreign) {
+            Ok(dir) => (action, dir),
+            Err(reason) => (Action::Deny(reason), None),
+        };
+    let action = apply_foreign_repo_passthrough(action, subcommand, norm_args, foreign);
+    let action = guard_shared_branch(action, globals, norm_args, &binding, &effective_target);
+    let action = apply_nonrepo_read_passthrough(action, subcommand, cwd_is_nonrepo());
 
     // #4: pre-destructive-op snapshot, BEFORE the op executes. Only actions
     // that actually run something can destroy anything (Deny/SilentExempt
@@ -357,8 +372,7 @@ fn shim_main() {
     // else the caller's own (possibly `-C`-redirected) cwd for Passthrough —
     // snapshotting a different tree than the one about to be destroyed would
     // be a lie. `snapshot::maybe_snapshot` itself no-ops in <1 argv scan for
-    // every non-destructive op (perf note) and is fail-open + loud on any
-    // internal error (see the issue's failure-policy contract).
+    // every non-destructive op. Strict mode refuses on snapshot failure.
     match &action {
         Action::ChdirPass(wt) | Action::CleanupAndChdirPushPass(wt) => {
             snapshot::maybe_snapshot(&args, Path::new(wt), &home, &agent);
@@ -388,7 +402,33 @@ fn shim_main() {
             );
         }
         Action::ChdirPass(worktree) => {
-            exec_real_git(&strip_target_overrides(&args), Some(&worktree))
+            let mut routed = strip_target_overrides(&args);
+            if subcommand == "commit" {
+                if let Err(reason) = cli::protect_commit(&home, &mut routed) {
+                    eprintln!("agentic-git: draft_commit {}", output::inline(&reason));
+                    write_git_event_typed(
+                        &home,
+                        &agent,
+                        subcommand,
+                        "deny",
+                        None,
+                        Some("draft_commit"),
+                    );
+                    std::process::exit(1);
+                }
+            }
+            let mut target = Some(path_directory.as_deref().unwrap_or(&worktree));
+            if subcommand == "clean" {
+                snapshot::clean::protect_marker(&mut routed);
+                // Inside the bound checkout, clean's relative paths (including
+                // its implicit ".") must stay relative to the user's directory.
+                if let Ok(root) = std::fs::canonicalize(&worktree) {
+                    if effective_target.starts_with(root) {
+                        target = None;
+                    }
+                }
+            }
+            exec_real_git(&routed, target)
         }
         Action::CleanupAndChdirPushPass(worktree) => {
             // #2379 ③ denylist-core: refuse a push whose range carries a
@@ -400,7 +440,7 @@ fn shim_main() {
             // that runs first); the arm as a whole is now always-pass → MAY
             // exit(1). Fail-closed (see `push_trust_root_denylist_violation`).
             if let Some(reason) = push_trust_root_denylist_violation(&worktree) {
-                emit_deny_error(subcommand, &reason, &agent, Some(&binding));
+                emit_deny_error(norm_args, &reason, &agent, Some(&binding));
                 write_git_event_typed(
                     &home,
                     &agent,
@@ -423,7 +463,7 @@ fn shim_main() {
                 &load_protected_refs(&home),
                 push_default_is_matching(&worktree),
             ) {
-                emit_deny_error(subcommand, &reason, &agent, Some(&binding));
+                emit_deny_error(norm_args, &reason, &agent, Some(&binding));
                 write_git_event_typed(
                     &home,
                     &agent,
@@ -441,7 +481,7 @@ fn shim_main() {
             // capability-removal); pure deletions are exempt (ALL-not-ANY, #2677 F1).
             // Runs AFTER the protected guard so a protected-ref force is denied there.
             if let Some(reason) = push_force_without_lease_violation(norm_args) {
-                emit_deny_error(subcommand, &reason, &agent, Some(&binding));
+                emit_deny_error(norm_args, &reason, &agent, Some(&binding));
                 write_git_event_typed(
                     &home,
                     &agent,
@@ -460,7 +500,7 @@ fn shim_main() {
             // (and its documented, deliberate non-goal: this is accident /
             // casual-explicit prevention, not an exfiltration boundary).
             if let Some(reason) = snapshot::snapshot_push_violation(norm_args, &worktree) {
-                emit_deny_error(subcommand, &reason, &agent, Some(&binding));
+                emit_deny_error(norm_args, &reason, &agent, Some(&binding));
                 write_git_event_typed(
                     &home,
                     &agent,
@@ -481,7 +521,7 @@ fn shim_main() {
                 &current_branch_of(&worktree),
                 push_default_is_matching(&worktree),
             ) {
-                emit_deny_error(subcommand, &reason, &agent, Some(&binding));
+                emit_deny_error(norm_args, &reason, &agent, Some(&binding));
                 write_git_event_typed(
                     &home,
                     &agent,
@@ -521,7 +561,7 @@ fn shim_main() {
             std::process::exit(0);
         }
         Action::Deny(reason) => {
-            emit_deny_error(subcommand, &reason, &agent, Some(&binding));
+            emit_deny_error(norm_args, &reason, &agent, Some(&binding));
             write_git_event_typed(&home, &agent, subcommand, "deny", None, Some(&reason));
             std::process::exit(1);
         }
@@ -590,6 +630,9 @@ fn verify_sidecar(home: &str, content: &[u8], tag: &str) -> bool {
 }
 
 fn read_binding(home: &str, agent: &str) -> Binding {
+    if home.is_empty() || matches!(agent, "" | "." | "..") || agent.contains(['/', '\\']) {
+        return Binding::default();
+    }
     let dir = PathBuf::from(home).join("runtime").join(agent);
     let path = dir.join("binding.json");
     let content = match std::fs::read_to_string(&path) {
@@ -625,11 +668,19 @@ fn read_binding(home: &str, agent: &str) -> Binding {
         }
         Err(_) => return Binding::default(), // parse failure = unbound (fail-safe)
     };
+    if doc.agent.as_deref().is_some_and(|who| who != agent) {
+        return Binding::default();
+    }
     let b = Binding {
         task_id: doc.task_id,
         branch: doc.branch,
         worktree: doc.worktree,
     };
+    if let Some(expected) = env::var_os(RUN_WORKTREE) {
+        if b.worktree.as_deref().map(Path::new) != Some(Path::new(&expected)) {
+            return Binding::default();
+        }
+    }
     // P0-1.6: orphan binding defense.
     // If binding points to a worktree path that no longer exists (e.g. operator
     // ran `git worktree remove` after the daemon wrote the binding, or a stale

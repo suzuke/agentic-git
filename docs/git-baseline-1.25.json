@@ -1,0 +1,124 @@
+{
+  "git": "git version 2.39.5 (Apple Git-154)",
+  "sha256": "e89647a61889f8ce7920205195c878919873dacd7a448974d0c4fbe1fcb86a66",
+  "participant_count": 0,
+  "trials": [
+    {
+      "method": "unprepared",
+      "beta": "clean",
+      "stored_blobs": {
+        "report": false,
+        "notes": false
+      },
+      "own_exit": null,
+      "report_recovered": false,
+      "notes_recovered": false,
+      "foreign_exit": null,
+      "beta_changed": [],
+      "main_unchanged": true
+    },
+    {
+      "method": "unprepared",
+      "beta": "dirty",
+      "stored_blobs": {
+        "report": false,
+        "notes": false
+      },
+      "own_exit": null,
+      "report_recovered": false,
+      "notes_recovered": false,
+      "foreign_exit": null,
+      "beta_changed": [],
+      "main_unchanged": true
+    },
+    {
+      "method": "stash",
+      "beta": "clean",
+      "stored_blobs": {
+        "report": true,
+        "notes": false
+      },
+      "own_exit": 0,
+      "report_recovered": true,
+      "notes_recovered": false,
+      "foreign_exit": 0,
+      "beta_changed": [
+        "report"
+      ],
+      "main_unchanged": true
+    },
+    {
+      "method": "stash",
+      "beta": "dirty",
+      "stored_blobs": {
+        "report": true,
+        "notes": false
+      },
+      "own_exit": 0,
+      "report_recovered": true,
+      "notes_recovered": false,
+      "foreign_exit": 1,
+      "beta_changed": [],
+      "main_unchanged": true
+    },
+    {
+      "method": "stash_untracked",
+      "beta": "clean",
+      "stored_blobs": {
+        "report": true,
+        "notes": true
+      },
+      "own_exit": 0,
+      "report_recovered": true,
+      "notes_recovered": true,
+      "foreign_exit": 0,
+      "beta_changed": [
+        "report",
+        "notes"
+      ],
+      "main_unchanged": true
+    },
+    {
+      "method": "stash_untracked",
+      "beta": "dirty",
+      "stored_blobs": {
+        "report": true,
+        "notes": true
+      },
+      "own_exit": 0,
+      "report_recovered": true,
+      "notes_recovered": true,
+      "foreign_exit": 1,
+      "beta_changed": [],
+      "main_unchanged": true
+    },
+    {
+      "method": "managed",
+      "beta": "clean",
+      "stored_blobs": {
+        "report": true,
+        "notes": true
+      },
+      "own_exit": 0,
+      "report_recovered": true,
+      "notes_recovered": true,
+      "foreign_exit": 1,
+      "beta_changed": [],
+      "main_unchanged": true
+    },
+    {
+      "method": "managed",
+      "beta": "dirty",
+      "stored_blobs": {
+        "report": true,
+        "notes": true
+      },
+      "own_exit": 0,
+      "report_recovered": true,
+      "notes_recovered": true,
+      "foreign_exit": 1,
+      "beta_changed": [],
+      "main_unchanged": true
+    }
+  ]
+}

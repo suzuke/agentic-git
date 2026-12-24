@@ -62,7 +62,7 @@ sanitized_path() {
 }
 REAL_GIT="$(resolve_real_git)" || fail "no real (non-shim) git on PATH"
 
-say "agentic-git: $($BIN version)"
+say "agentic-git: $("$BIN" version)"
 run "git: $REAL_GIT ($($REAL_GIT --version))"
 
 # ── a throwaway project that stands in for YOUR repo ──────────────────────

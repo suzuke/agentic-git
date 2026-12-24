@@ -1,0 +1,6 @@
+#!/bin/sh
+# Only the owner of an active, opted-in session supplies a paired checkpoint.
+# A failed check must stop Git before the normal trailer hook can run.
+if test -n "${AGENTIC_GIT_PROTECT_DRAFTS+x}"; then
+    "${AGENTIC_GIT_BIN:?missing agentic-git executable}" __draft-commit || exit 1
+fi

@@ -178,6 +178,99 @@ fn bound_binding(branch: &str, worktree: &str) -> Binding {
     }
 }
 
+#[test]
+fn bound_branch_argv_cannot_change_head_or_create_branches() {
+    let binding = bound_binding("alpha/work", "/wt");
+    let cases = [
+        "checkout -q other",
+        "checkout --quiet other",
+        "checkout -qf other",
+        "checkout --conflict merge other",
+        "checkout --no-guess other",
+        "checkout --ignore-other-worktrees other",
+        "checkout --detach alpha/work",
+        "checkout --det alpha/work",
+        "checkout -qd",
+        "checkout other --",
+        "checkout other --pathspec-from-file=list",
+        "checkout --pathspec-from-file -- other",
+        "checkout -",
+        "checkout -b tmp",
+        "checkout -qbtmp",
+        "checkout -B other",
+        "checkout --orphan other",
+        "checkout --track origin/other",
+        "switch -- other",
+        "switch --quiet other",
+        "switch -qf other",
+        "switch -",
+        "switch --detach",
+        "switch -c tmp",
+        "switch -Cother",
+        "switch --force-create=alpha/work",
+        "switch --orphan other",
+        "switch --discard-changes other",
+        "switch -q alpha/work --detach",
+        "-C /wt -c advice.detachedHead=false switch -q other",
+    ];
+    for case in cases {
+        let args: Vec<_> = case.split_whitespace().map(String::from).collect();
+        let result = classify_argv(&args, &binding, false, false, true);
+        assert!(
+            matches!(&result, Action::Deny(r) if r.contains("cross-branch")),
+            "{case} returned {result:?}"
+        );
+    }
+}
+
+#[test]
+fn incomplete_binding_does_not_authorize_branch_changes() {
+    let mut binding = bound_binding("alpha/work", "/wt");
+    binding.branch = None;
+    assert!(matches!(
+        classify_argv(&s(&["switch", "-q", "other"]), &binding, false, false, true),
+        Action::Deny(_)
+    ));
+    assert_eq!(
+        classify_argv(
+            &s(&["checkout", "--", "file"]),
+            &binding,
+            false,
+            false,
+            true
+        ),
+        Action::ChdirPass("/wt".to_owned())
+    );
+}
+
+#[test]
+fn bound_branch_argv_keeps_path_restore_and_own_branch_operations() {
+    let binding = bound_binding("alpha/work", "/wt");
+    for case in [
+        "checkout",
+        "checkout -- sample",
+        "checkout --quiet -- sample",
+        "checkout other -- sample",
+        "checkout -q refs/agentic-git/snapshots/alpha/test -- .",
+        "checkout --theirs -- -B",
+        "checkout -q --pathspec-from-file=paths",
+        "checkout --pathspec-from-file paths --pathspec-file-nul",
+        "checkout -q alpha/work --",
+        "switch -- alpha/work",
+        "switch --discard-changes alpha/work",
+        "switch -qf alpha/work",
+        "switch --conflict=merge alpha/work",
+        "-C /wt checkout -q alpha/work",
+    ] {
+        let args: Vec<_> = case.split_whitespace().map(String::from).collect();
+        assert_eq!(
+            classify_argv(&args, &binding, false, false, true),
+            Action::ChdirPass("/wt".to_owned()),
+            "{case}"
+        );
+    }
+}
+
 // ── #1511: index-mutating plumbing folded into the mutating arm ──
 
 /// Unbound `read-tree` (the bug shape: `git read-tree -m <base> a b` from a
@@ -300,6 +393,9 @@ fn merge_tree_not_caught_by_1511() {
 #[test]
 fn fu1511_mutating_plumbing_forms_unbound_denied() {
     let cases: &[&[&str]] = &[
+        &["restore", "--worktree", "file.rs"],
+        &["restore", "--", "file.rs"],
+        &["restore", "-qSW", "--", "file.rs"],
         &["restore", "--staged", "file.rs"],
         &["restore", "-S", "file.rs"],
         &["restore", "--staged", "--worktree", "file.rs"], // both → has --staged
@@ -319,9 +415,7 @@ fn fu1511_mutating_plumbing_forms_unbound_denied() {
     }
 }
 
-/// The READ / working-tree forms must NOT be over-denied (the operator's
-/// "don't block bare restore" + don't break read-only `symbolic-ref`):
-/// they fall through to `unbound → Passthrough` like any read-only command.
+/// Preserve standalone operator restores and read-only symbolic-ref queries.
 #[test]
 fn fu1511_readonly_and_worktree_forms_not_overdenied() {
     let cases: &[&[&str]] = &[
@@ -332,7 +426,8 @@ fn fu1511_readonly_and_worktree_forms_not_overdenied() {
     ];
     for argv in cases {
         let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        let action = classify(argv[0], &args, &Binding::default(), false, false, true);
+        let agent = argv[0] == "symbolic-ref";
+        let action = classify(argv[0], &args, &Binding::default(), false, false, agent);
         assert_eq!(
             action,
             Action::Passthrough,
@@ -399,6 +494,9 @@ fn deny_hint_lists_all_three_bypass_forms() {
         "AGENTIC_GIT_BYPASS=1",
         "AGENTIC_GIT_BYPASS_AGENT=",
         "AGENTIC_GIT_BYPASS_UNTIL=",
+        "AGEND_GIT_BYPASS=1",
+        "AGEND_GIT_BYPASS_AGENT=",
+        "AGEND_GIT_BYPASS_UNTIL=",
     ] {
         assert!(
             joined.contains(var),
@@ -470,7 +568,9 @@ fn deny_message_unbound_points_at_getting_a_worktree_2379() {
     }
     // The shared builder is what the canonical-bypass deny (no Binding) reuses.
     assert!(
-        deny_remedy_lines(None).join("\n").contains("agentic-git run"),
+        deny_remedy_lines(None)
+            .join("\n")
+            .contains("agentic-git run"),
         "the shared remedy builder serves the no-binding deny too"
     );
 }
@@ -501,6 +601,10 @@ fn deny_copy_has_no_security_wording_2379() {
     assert!(
         !joined.contains("安全"),
         "deny copy must not use '安全' wording:\n{joined}"
+    );
+    assert!(
+        joined.contains("AGEND_GIT_ALLOW_CANONICAL_MUTATE=1"),
+        "canonical-bypass deny must name the accepted legacy alias:\n{joined}"
     );
 }
 
@@ -856,15 +960,25 @@ fn git_event_carries_disposition_field_2379() {
     let read_event = |event_type: &str| -> serde_json::Value {
         let p = home.join("fleet_events.jsonl");
         let _ = std::fs::remove_file(&p);
-        write_git_event_typed(
-            home.to_str().unwrap(),
-            "dev",
-            "checkout",
-            event_type,
-            None,
-            Some("x"),
-        );
-        serde_json::from_str(std::fs::read_to_string(&p).unwrap().trim()).unwrap()
+        // #3416: this sink is best-effort, so one attempt can legitimately be
+        // skipped. Same bounded yield/deadline as telemetry's post-release test.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let landed = loop {
+            write_git_event_typed(
+                home.to_str().unwrap(),
+                "dev",
+                "checkout",
+                event_type,
+                None,
+                Some("x"),
+            );
+            let got = std::fs::read_to_string(&p).unwrap_or_default();
+            if !got.trim().is_empty() || std::time::Instant::now() >= deadline {
+                break got;
+            }
+            std::thread::yield_now();
+        };
+        serde_json::from_str(landed.trim()).unwrap()
     };
     assert_eq!(read_event("deny")["disposition"], "deny");
     assert_eq!(read_event("deny_trust_root")["disposition"], "deny");
@@ -892,8 +1006,16 @@ fn conflict_guidance_emits_git_conflict_warn_event_2379() {
             .unwrap_or(0)
     ));
     std::fs::create_dir_all(&home).ok();
-    emit_conflict_guidance(home.to_str().unwrap(), "dev", "rebase");
-    let content = std::fs::read_to_string(home.join("fleet_events.jsonl")).unwrap();
+    // #3416 best-effort sink: retry the real entry point, as above.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let content = loop {
+        emit_conflict_guidance(home.to_str().unwrap(), "dev", "rebase");
+        let got = std::fs::read_to_string(home.join("fleet_events.jsonl")).unwrap_or_default();
+        if !got.trim().is_empty() || std::time::Instant::now() >= deadline {
+            break got;
+        }
+        std::thread::yield_now();
+    };
     let v: serde_json::Value = serde_json::from_str(content.trim()).unwrap();
     assert_eq!(v["event"], "git_conflict");
     assert_eq!(
@@ -1071,7 +1193,8 @@ fn push_default_is_matching_reads_config_s3() {
         std::process::Command::new("git")
             .args(args)
             .current_dir(&dir)
-            .env("AGENTIC_GIT_BYPASS", "1").env("AGEND_GIT_BYPASS", "1")
+            .env("AGENTIC_GIT_BYPASS", "1")
+            .env("AGEND_GIT_BYPASS", "1")
             .output()
             .unwrap();
     };
@@ -1875,7 +1998,8 @@ fn count_commits_above_base(worktree: &std::path::Path, base: &str) -> usize {
     let output = Command::new("git")
         .args(["log", &format!("{base}..HEAD"), "--format=%H"])
         .current_dir(worktree)
-        .env("AGENTIC_GIT_BYPASS", "1").env("AGEND_GIT_BYPASS", "1")
+        .env("AGENTIC_GIT_BYPASS", "1")
+        .env("AGEND_GIT_BYPASS", "1")
         .output()
         .expect("git log spawn");
     if !output.status.success() {
@@ -1895,7 +2019,8 @@ fn rev_parse(worktree: &std::path::Path, refname: &str) -> String {
     let output = Command::new("git")
         .args(["rev-parse", refname])
         .current_dir(worktree)
-        .env("AGENTIC_GIT_BYPASS", "1").env("AGEND_GIT_BYPASS", "1")
+        .env("AGENTIC_GIT_BYPASS", "1")
+        .env("AGEND_GIT_BYPASS", "1")
         .output()
         .expect("rev-parse spawn");
     String::from_utf8_lossy(&output.stdout).trim().to_string()
@@ -2336,6 +2461,56 @@ fn foreign_passthrough_action_matrix_1463() {
     assert_eq!(
         apply_foreign_repo_passthrough(Passthrough, "commit", &a(&["commit"]), true),
         Passthrough
+    );
+}
+
+// Sparse-pollution root fix: `sparse-checkout` in a FOREIGN repo must flip
+// ChdirPass → Passthrough. Pre-fix it falls to classify's `_` default arm
+// (bound → ChdirPass) and the converter has no sparse-checkout arm, so a
+// third-party tool's cwd-targeted `git sparse-checkout set plugins/<x>`
+// (Claude Code's plugin marketplace sync, cwd = the marketplace clone) is
+// redirected into the caller's bound worktree, writes `core.sparseCheckout`
+// plus cone patterns into `config.worktree`, and silently EMPTIES the agent's
+// working tree while `git status` keeps reporting clean (four fleet
+// incidents, pattern `plugins/grafana-mcp`). Real-entry behavior (bare
+// foreign-cwd routes to the foreign repo; leading `-C` fails closed) is
+// covered by tests/sparse_checkout_routing.rs through the compiled shim.
+#[test]
+fn foreign_sparse_checkout_passthrough_matrix() {
+    use Action::*;
+    let a = |toks: &[&str]| toks.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // The live incident shape: a sparse-checkout write with a foreign cwd.
+    assert_eq!(
+        apply_foreign_repo_passthrough(
+            ChdirPass("wt".into()),
+            "sparse-checkout",
+            &a(&["sparse-checkout", "set", "plugins/grafana-mcp"]),
+            true,
+        ),
+        Passthrough,
+        "foreign-cwd sparse-checkout must run against THAT repo, not be \
+         redirected into the bound worktree (sparse-pollution vector)"
+    );
+    // NOT foreign: unchanged ChdirPass — an agent's own sparse-checkout keeps
+    // operating on its bound worktree.
+    assert_eq!(
+        apply_foreign_repo_passthrough(
+            ChdirPass("wt".into()),
+            "sparse-checkout",
+            &a(&["sparse-checkout", "set", "plugins/x"]),
+            false,
+        ),
+        ChdirPass("wt".into())
+    );
+    // Non-ChdirPass inputs stay verbatim.
+    assert_eq!(
+        apply_foreign_repo_passthrough(
+            Deny("x".into()),
+            "sparse-checkout",
+            &a(&["sparse-checkout", "set", "p"]),
+            true,
+        ),
+        Deny("x".into())
     );
 }
 
@@ -2842,11 +3017,63 @@ fn trust_root_basename_denied_table_2379() {
     ));
 }
 
+/// #3412: a repo's own committed test fixtures are not the operator's trust
+/// root. The exemption is deliberately narrow — only `fleet.yaml` and `*.jsonl`,
+/// and only under an exact `tests/fixtures/` component with the file BELOW it.
+/// The integrity key and `policy.toml` stay denied even there (nothing legitimate
+/// needs a fixture of those), and every lookalike component stays denied.
+#[test]
+fn trust_root_test_fixture_exemption_3412() {
+    for p in [
+        "scripts/eval/tool-cli/tests/fixtures/final_state_sample/fleet.yaml",
+        "scripts/eval/tool-cli/tests/fixtures/final_state_sample/task_events.jsonl",
+        "scripts/eval/tool-cli/tests/fixtures/final_state_sample/inbox/09c2d6f5.jsonl",
+        "tests/fixtures/fleet.yaml",
+        "tests/fixtures/a/b/c/deep.jsonl",
+    ] {
+        assert!(
+            !trust_root_basename_denied(p),
+            "{p:?} is a repo test fixture and must be ALLOWED"
+        );
+    }
+    for p in [
+        // The two names that stay denied even under tests/fixtures.
+        "tests/fixtures/policy.toml",
+        "tests/fixtures/.config-integrity-key",
+        "tests/fixtures/sub/policy.toml",
+        // Lookalike components: the exemption is exact, not substring.
+        "tests/not-fixtures/fleet.yaml",
+        "src/fixtures/fleet.yaml",
+        "mytests/fixtures/fleet.yaml",
+        "tests/fixtures-extra/events.jsonl",
+        "fixtures/fleet.yaml",
+        "tests/fleet.yaml",
+        // `tests/fixtures` must be a DIRECTORY the file sits under, not the name
+        // of the file itself.
+        "a/tests/fixtures.jsonl",
+        // Crafted traversal: the component pair is present but the path escapes
+        // it, so the exemption must not apply. Any `.`/`..`/empty component
+        // disqualifies the path outright.
+        "tests/fixtures/../../fleet.yaml",
+        "tests/fixtures/../fleet.yaml",
+        "tests/fixtures/./../fleet.yaml",
+        "tests/fixtures//../fleet.yaml",
+        "tests/./fixtures/../../events.jsonl",
+        // …and the ordinary trust-root sites are untouched.
+        "fleet.yaml",
+        "logs/fleet_events.jsonl",
+        "stash/sub/fleet.yaml",
+    ] {
+        assert!(trust_root_basename_denied(p), "{p:?} must stay DENIED");
+    }
+}
+
 fn git_run_2379(args: &[&str], dir: &std::path::Path) -> std::process::Output {
     Command::new("git")
         .args(args)
         .current_dir(dir)
-        .env("AGENTIC_GIT_BYPASS", "1").env("AGEND_GIT_BYPASS", "1")
+        .env("AGENTIC_GIT_BYPASS", "1")
+        .env("AGEND_GIT_BYPASS", "1")
         .env("GIT_AUTHOR_NAME", "test")
         .env("GIT_AUTHOR_EMAIL", "test@test")
         .env("GIT_COMMITTER_NAME", "test")
@@ -2953,6 +3180,96 @@ fn denylist_blocks_force_added_trust_root_in_push_range_2379() {
     let _ = std::fs::remove_dir_all(wt.parent().unwrap());
 }
 
+/// #3412 at the push-range level: a repo's own `tests/fixtures/` tree may hold
+/// fleet- and jsonl-shaped fixtures and still push, while a real trust-root file
+/// beside them in the same range is still refused. Joins `git-subprocess`.
+#[test]
+fn denylist_allows_test_fixtures_but_still_blocks_trust_root_3412() {
+    let wt = build_repo_with_origin_main_2379("fixtures");
+    let fixtures = wt.join("tests/fixtures/final_state_sample");
+    std::fs::create_dir_all(fixtures.join("inbox")).unwrap();
+    std::fs::write(fixtures.join("fleet.yaml"), "instances: {}\n").unwrap();
+    std::fs::write(fixtures.join("task_events.jsonl"), "{}\n").unwrap();
+    std::fs::write(fixtures.join("inbox/09c2d6f5.jsonl"), "{}\n").unwrap();
+    assert!(git_run_2379(&["add", "-f", "tests"], &wt).status.success());
+    assert!(git_run_2379(&["commit", "-m", "test: fixtures"], &wt)
+        .status
+        .success());
+    assert_eq!(
+        push_trust_root_denylist_violation(wt.to_str().unwrap()),
+        None,
+        "fleet/jsonl fixtures under tests/fixtures/ must not block a push"
+    );
+
+    // The exemption is scoped to that component, not to the push: a real
+    // trust-root file elsewhere in the SAME range is still refused.
+    std::fs::write(wt.join("fleet.yaml"), "stolen\n").unwrap();
+    assert!(git_run_2379(&["add", "-f", "fleet.yaml"], &wt)
+        .status
+        .success());
+    assert!(git_run_2379(&["commit", "-m", "sneak in trust-root"], &wt)
+        .status
+        .success());
+    let violation = push_trust_root_denylist_violation(wt.to_str().unwrap());
+    assert!(
+        violation
+            .as_deref()
+            .is_some_and(|r| r.contains("fleet.yaml")),
+        "a trust-root file outside tests/fixtures must still be denied, got: {violation:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(wt.parent().unwrap());
+}
+
+/// #3412 traversal regression at the real guard: a crafted
+/// `tests/fixtures/../../fleet.yaml` must never reach a push as an exemption.
+/// Both layers are pinned — git refuses to index the path at all, and the
+/// classifier denies the string even if some other producer ever emitted it, so
+/// the guard does not depend on someone else's normalisation. Joins
+/// `git-subprocess`.
+#[test]
+fn denylist_rejects_crafted_traversal_fixture_path_3412() {
+    let wt = build_repo_with_origin_main_2379("traversal");
+    std::fs::write(wt.join("blob.txt"), "x\n").unwrap();
+    let hashed = git_run_2379(&["hash-object", "-w", "blob.txt"], &wt);
+    assert!(hashed.status.success());
+    let blob = String::from_utf8_lossy(&hashed.stdout).trim().to_string();
+    let crafted = "tests/fixtures/../../fleet.yaml";
+    let indexed = git_run_2379(
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},{crafted}"),
+        ],
+        &wt,
+    );
+    assert!(
+        !indexed.status.success(),
+        "git must refuse to index {crafted:?}; if this ever succeeds the classifier below is          the only thing standing between the crafted path and an exempted push"
+    );
+    assert!(
+        trust_root_basename_denied(crafted),
+        "the classifier must deny {crafted:?} regardless of what git accepts"
+    );
+
+    // The guard still allows the honest fixture shape in the same repo.
+    let fixtures = wt.join("tests/fixtures/sample");
+    std::fs::create_dir_all(&fixtures).unwrap();
+    std::fs::write(fixtures.join("fleet.yaml"), "instances: {}\n").unwrap();
+    assert!(git_run_2379(&["add", "-f", "tests"], &wt).status.success());
+    assert!(git_run_2379(&["commit", "-m", "test: fixture"], &wt)
+        .status
+        .success());
+    assert_eq!(
+        push_trust_root_denylist_violation(wt.to_str().unwrap()),
+        None,
+        "an honest tests/fixtures/ tree must still push"
+    );
+
+    let _ = std::fs::remove_dir_all(wt.parent().unwrap());
+}
+
 /// A trust-root blob added in an INTERMEDIATE commit then deleted in a later
 /// one is still in the pushed history — the per-commit `--name-only` union
 /// catches it (a net `diff` would miss it). Joins `git-subprocess`.
@@ -3029,7 +3346,8 @@ fn denylist_fails_closed_when_origin_main_missing_2379() {
 fn tracked_tree_has_zero_trust_root_hits_persistent_guard_2379() {
     let out = Command::new("git")
         .args(["ls-files"])
-        .env("AGENTIC_GIT_BYPASS", "1").env("AGEND_GIT_BYPASS", "1")
+        .env("AGENTIC_GIT_BYPASS", "1")
+        .env("AGEND_GIT_BYPASS", "1")
         .output()
         .expect("git ls-files spawn");
     assert!(
@@ -3450,7 +3768,8 @@ fn cross_branch_push_denied_forms() {
     );
     // push.default=matching with no refspec
     assert!(
-        push_cross_branch_violation(&vargs(&["push", "origin"]), "feat/a", "feat/a", true).is_some(),
+        push_cross_branch_violation(&vargs(&["push", "origin"]), "feat/a", "feat/a", true)
+            .is_some(),
         "matching no-refspec push must be denied"
     );
 }
@@ -3476,10 +3795,20 @@ fn cross_branch_push_allowed_forms() {
         &["push", "--force-with-lease", "origin", "feat/a"][..],
         &["push", "origin", "feat/a", "refs/tags/v2"][..], // own branch + a tag
     ] {
-        assert!(allow(a).is_none(), "must be ALLOWED: {a:?} -> {:?}", allow(a));
+        assert!(
+            allow(a).is_none(),
+            "must be ALLOWED: {a:?} -> {:?}",
+            allow(a)
+        );
     }
     // an unbound caller (empty assigned) is never restricted here
-    assert!(push_cross_branch_violation(&vargs(&["push", "origin", "feat/b"]), "", "feat/a", false).is_none());
+    assert!(push_cross_branch_violation(
+        &vargs(&["push", "origin", "feat/b"]),
+        "",
+        "feat/a",
+        false
+    )
+    .is_none());
 }
 
 // ── #2677 embedder P0: bare force-push requires a lease (feature branches). ──
@@ -3523,8 +3852,19 @@ fn push_force_without_lease_allows_lease_and_normal_forms_2677() {
     let allow = |a: &[&str]| push_force_without_lease_violation(&vargs(a));
     for a in [
         &["push", "--force-with-lease", "origin", "feat/x"][..],
-        &["push", "--force-with-lease=origin/feat/x", "origin", "feat/x"][..],
-        &["push", "--force-if-includes", "--force-with-lease", "origin", "feat/x"][..],
+        &[
+            "push",
+            "--force-with-lease=origin/feat/x",
+            "origin",
+            "feat/x",
+        ][..],
+        &[
+            "push",
+            "--force-if-includes",
+            "--force-with-lease",
+            "origin",
+            "feat/x",
+        ][..],
         &["push", "origin", "feat/x"][..],
         &["push", "-u", "origin", "feat/x"][..],
         &["push"][..],
@@ -3532,7 +3872,11 @@ fn push_force_without_lease_allows_lease_and_normal_forms_2677() {
         &["push", "-o", "ci.skip", "origin", "feat/x"][..], // push-option value not mis-read
         &["push", "-o", "+val", "origin", "feat/x"][..],    // + inside an option value ≠ force
     ] {
-        assert!(allow(a).is_none(), "must be ALLOWED: {a:?} -> {:?}", allow(a));
+        assert!(
+            allow(a).is_none(),
+            "must be ALLOWED: {a:?} -> {:?}",
+            allow(a)
+        );
     }
 }
 
@@ -3541,7 +3885,11 @@ fn push_force_trailing_bare_force_overrides_lease_2677() {
     // git makes a trailing `--force` override a `--force-with-lease`, so a bare
     // `--force` present alongside a lease flag is still unconditional → denied.
     assert!(push_force_without_lease_violation(&vargs(&[
-        "push", "--force-with-lease", "--force", "origin", "feat/x"
+        "push",
+        "--force-with-lease",
+        "--force",
+        "origin",
+        "feat/x"
     ]))
     .is_some());
 }
@@ -3557,7 +3905,11 @@ fn push_force_pure_deletion_is_exempt_2677() {
         &["push", "--delete", "origin", "foo"][..], // --delete flag (no force needed)
         &["push", "--force", "--delete", "origin", "foo"][..], // force + --delete
     ] {
-        assert!(allow(a).is_none(), "pure deletion must be EXEMPT: {a:?} -> {:?}", allow(a));
+        assert!(
+            allow(a).is_none(),
+            "pure deletion must be EXEMPT: {a:?} -> {:?}",
+            allow(a)
+        );
     }
 }
 
@@ -3569,12 +3921,15 @@ fn push_force_mixed_delete_and_overwrite_stays_gated_2677_f1() {
     // `is_pure_delete_push` returns true here → these wrongly return None.
     let deny = |a: &[&str]| push_force_without_lease_violation(&vargs(a));
     for a in [
-        &["push", "--force", "origin", ":del", "real"][..],  // delete + overwrite
-        &["push", "--force", "origin", "real", ":del"][..],  // order-independent
+        &["push", "--force", "origin", ":del", "real"][..], // delete + overwrite
+        &["push", "--force", "origin", "real", ":del"][..], // order-independent
         &["push", "--force", "origin", "+:del", "real"][..], // +delete + overwrite
-        &["push", "origin", "+:del", "real"][..],            // force via + on the delete refspec
+        &["push", "origin", "+:del", "real"][..],           // force via + on the delete refspec
     ] {
-        assert!(deny(a).is_some(), "mixed delete+overwrite must stay GATED: {a:?}");
+        assert!(
+            deny(a).is_some(),
+            "mixed delete+overwrite must stay GATED: {a:?}"
+        );
     }
 }
 
@@ -3587,7 +3942,7 @@ fn is_pure_delete_push_is_all_not_any_2677_f1() {
     assert!(pure(&["push", "origin", ":a", ":b"]));
     assert!(pure(&["push", "origin", "+:a"]));
     assert!(pure(&["push", "--delete", "origin", "foo"])); // --delete → every ref a deletion
-    // a single non-delete refspec means NOT pure (force on `real` must stay gated).
+                                                           // a single non-delete refspec means NOT pure (force on `real` must stay gated).
     assert!(!pure(&["push", "origin", ":a", "real"]));
     assert!(!pure(&["push", "origin", "real", ":a"]));
     assert!(!pure(&["push", "origin", "feat/x"]));
@@ -3627,7 +3982,11 @@ fn push_force_option_value_not_misclassified_as_force_2677_f1() {
         &["push", "--push-option=+x", "origin", "feat/x"][..], // long attached (already `--`-safe)
         &["push", "-o", "ci.f", "origin", "feat/x"][..],       // separate form, control
     ] {
-        assert!(allow(a).is_none(), "push-option value ≠ force: {a:?} -> {:?}", allow(a));
+        assert!(
+            allow(a).is_none(),
+            "push-option value ≠ force: {a:?} -> {:?}",
+            allow(a)
+        );
     }
     // The fix must NOT open a reverse fail-open — genuine force STAYS denied even
     // when clustered with other short flags or sitting next to a push-option.
@@ -3860,7 +4219,8 @@ fn mixed_multi_globals_do_not_bypass_deny_27() {
 /// (`gc`) behind a global DOES fail closed. Guards allowlist/classify drift.
 #[test]
 fn known_subcommands_mirror_classify_arms_27() {
-    let unrecognized = |a: &Action| matches!(a, Action::Deny(r) if r.contains("unrecognized subcommand"));
+    let unrecognized =
+        |a: &Action| matches!(a, Action::Deny(r) if r.contains("unrecognized subcommand"));
     for sub in KNOWN_SUBCOMMANDS {
         let action = classify_argv(
             &s(&["-C", "/x", sub]),
@@ -3875,10 +4235,32 @@ fn known_subcommands_mirror_classify_arms_27() {
         );
     }
     // A real git subcommand classify has NO policy for, behind a global → fail closed.
-    let action = classify_argv(&s(&["-C", "/x", "gc"]), &Binding::default(), false, false, true);
+    let action = classify_argv(
+        &s(&["-C", "/x", "gc"]),
+        &Binding::default(),
+        false,
+        false,
+        true,
+    );
     assert!(
         unrecognized(&action),
         "unhandled `gc` behind -C must fail closed, got {action:?}"
+    );
+    // `sparse-checkout` is DELIBERATELY not in the allowlist: it is outside
+    // `is_mutating_local`, so a recognized `-C` would survive
+    // `strip_target_overrides` and redirect the write to any non-foreign
+    // target — including the canonical source repo (#2950 primary review).
+    // This pin keeps the token out of the list.
+    let action = classify_argv(
+        &s(&["-C", "/x", "sparse-checkout", "set", "p"]),
+        &bound_binding("feat/x", "/tmp/.worktrees/dev"),
+        false,
+        false,
+        true,
+    );
+    assert!(
+        unrecognized(&action),
+        "`sparse-checkout` behind -C must fail closed, got {action:?}"
     );
     // …but BARE `git gc` (no leading global) is unchanged (Passthrough) — nothing hiding it.
     assert_eq!(
@@ -3900,7 +4282,14 @@ fn submodule_write_unbound_must_deny_34() {
         worktree: None,
     };
     for op in [
-        "init", "update", "deinit", "add", "set-branch", "set-url", "sync", "foreach",
+        "init",
+        "update",
+        "deinit",
+        "add",
+        "set-branch",
+        "set-url",
+        "sync",
+        "foreach",
         "absorbgitdirs",
     ] {
         let args = s(&["submodule", op]);
@@ -3975,7 +4364,11 @@ fn submodule_write_has_destructive_op_slug_34() {
             "submodule {op} must have a destructive_op_slug for pre-op snapshot"
         );
     }
-    for read in [&["submodule"][..], &["submodule", "status"][..], &["submodule", "summary"][..]] {
+    for read in [
+        &["submodule"][..],
+        &["submodule", "status"][..],
+        &["submodule", "summary"][..],
+    ] {
         assert!(
             super::snapshot::destructive_op_slug(&s(read)).is_none(),
             "submodule read {read:?} must NOT have a destructive_op_slug"
@@ -4189,16 +4582,29 @@ fn binding_golden_fixtures_decode_26() {
     let agend = include_str!("../tests/fixtures/binding-agend-v1.json");
     let run = include_str!("../tests/fixtures/binding-run-v1.json");
     let cases = [
-        ("agend", agend, "/tmp/golden/worktree", "t-20260719-golden-agend", "feat/26-golden-agend"),
-        ("run", run, "/tmp/golden/run-worktree", "run-session-1789000000", "feat/26-golden-run"),
+        (
+            "claude-golden",
+            agend,
+            "/tmp/golden/worktree",
+            "t-20260719-golden-agend",
+            "feat/26-golden-agend",
+        ),
+        (
+            "run-golden",
+            run,
+            "/tmp/golden/run-worktree",
+            "run-session-1789000000",
+            "feat/26-golden-run",
+        ),
     ];
     for (tag, fixture, wt_placeholder, task_id, branch) in cases {
         let home = home_1651(&format!("golden-{tag}"));
         let wt = home.join("wt");
         std::fs::create_dir_all(&wt).unwrap();
         let body = fixture.replace(wt_placeholder, wt.to_str().unwrap());
-        write_binding_1651(&home, "ag", &body, true);
-        let b = read_binding(home.to_str().unwrap(), "ag");
+        // The runtime directory must name the identity inside the signed body.
+        write_binding_1651(&home, tag, &body, true);
+        let b = read_binding(home.to_str().unwrap(), tag);
         assert!(
             is_bound(&b),
             "#26 golden {tag}: must bind; task_id={:?}",
@@ -4206,6 +4612,8 @@ fn binding_golden_fixtures_decode_26() {
         );
         assert_eq!(b.task_id.as_deref(), Some(task_id), "#26 golden {tag}");
         assert_eq!(b.branch.as_deref(), Some(branch), "#26 golden {tag}");
+        write_binding_1651(&home, "other", &body, true);
+        assert!(!is_bound(&read_binding(home.to_str().unwrap(), "other")));
         std::fs::remove_dir_all(home).ok();
     }
 }
@@ -4327,7 +4735,10 @@ fn canonical_event_fields_win_over_extras_26() {
     extra.insert("disposition".into(), serde_json::json!("info"));
     extra.insert("agent".into(), serde_json::json!("spoofed_agent"));
     extra.insert("subcommand".into(), serde_json::json!("spoofed_sub"));
-    extra.insert("timestamp".into(), serde_json::json!("1970-01-01T00:00:00Z"));
+    extra.insert(
+        "timestamp".into(),
+        serde_json::json!("1970-01-01T00:00:00Z"),
+    );
     extra.insert("argv".into(), serde_json::json!(["push"]));
     let ev = build_git_event("deny", "real-agent", "push", extra);
     assert_eq!(ev["kind"], "git_event", "kind is canonical");
@@ -4342,7 +4753,10 @@ fn canonical_event_fields_win_over_extras_26() {
         ev["timestamp"], "1970-01-01T00:00:00Z",
         "timestamp is canonical (now), not the injected value"
     );
-    assert_eq!(ev["argv"][0], "push", "non-reserved extras still pass through");
+    assert_eq!(
+        ev["argv"][0], "push",
+        "non-reserved extras still pass through"
+    );
 }
 
 /// #26 RED 6: the forensic/audit event types get EXPLICIT dispositions —
@@ -4442,11 +4856,7 @@ fn doc_event_disposition_table_matches_code_26() {
 // ── Arch14: cross-agent sibling read boundary unit tests ──────────────
 
 fn arch14_home(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "agentic-git-arch14-{}-{}",
-        std::process::id(),
-        tag
-    ));
+    let p = std::env::temp_dir().join(format!("agentic-git-arch14-{}-{}", std::process::id(), tag));
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -4466,29 +4876,50 @@ fn arch14_git(dir: &Path, args: &[&str]) {
     );
 }
 
-fn arch14_sibling_fixture(
-    home: &Path,
-) -> (PathBuf, PathBuf, PathBuf) {
+fn arch14_sibling_fixture(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let src = home.join("source");
     std::fs::create_dir_all(&src).unwrap();
     arch14_git(&src, &["init", "-b", "main"]);
     arch14_git(
         &src,
-        &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "init"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
     );
     let wt_a = home.join("wt-a");
     let wt_b = home.join("wt-b");
-    arch14_git(&src, &["worktree", "add", wt_a.to_str().unwrap(), "-b", "feat/a"]);
-    arch14_git(&src, &["worktree", "add", wt_b.to_str().unwrap(), "-b", "feat/b"]);
+    arch14_git(
+        &src,
+        &["worktree", "add", wt_a.to_str().unwrap(), "-b", "feat/a"],
+    );
+    arch14_git(
+        &src,
+        &["worktree", "add", wt_b.to_str().unwrap(), "-b", "feat/b"],
+    );
 
     std::fs::write(
         wt_a.join(".agend-managed"),
-        format!("agent=agent-a\nbranch=feat/a\nsource_repo={}\n", src.display()),
-    ).unwrap();
+        format!(
+            "agent=agent-a\nbranch=feat/a\nsource_repo={}\n",
+            src.display()
+        ),
+    )
+    .unwrap();
     std::fs::write(
         wt_b.join(".agend-managed"),
-        format!("agent=agent-b\nbranch=feat/b\nsource_repo={}\n", src.display()),
-    ).unwrap();
+        format!(
+            "agent=agent-b\nbranch=feat/b\nsource_repo={}\n",
+            src.display()
+        ),
+    )
+    .unwrap();
 
     (src, wt_a, wt_b)
 }
@@ -4511,7 +4942,11 @@ fn arch14_resolve_marker_walks_up_from_nested() {
     let root = home.join("wt");
     let nested = root.join("src").join("deep");
     std::fs::create_dir_all(&nested).unwrap();
-    std::fs::write(root.join(".agend-managed"), "agent=nested-agent\nbranch=x\n").unwrap();
+    std::fs::write(
+        root.join(".agend-managed"),
+        "agent=nested-agent\nbranch=x\n",
+    )
+    .unwrap();
     let (agent, found_root) = resolve_managed_marker(&nested).expect("marker via walk-up");
     assert_eq!(agent, "nested-agent");
     assert_eq!(found_root, root);
@@ -4547,7 +4982,11 @@ fn arch14_detect_sibling_denies_cross_agent_same_source() {
         worktree: Some(wt_a.to_str().unwrap().into()),
     };
     let result = detect_cross_agent_sibling_target("agent-a", &binding_a, &wt_b);
-    assert_eq!(result, Some("agent-b".into()), "cross-agent same-source must detect");
+    assert_eq!(
+        result,
+        Some("agent-b".into()),
+        "cross-agent same-source must detect"
+    );
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -4563,7 +5002,11 @@ fn arch14_detect_sibling_denies_nested_path() {
         worktree: Some(wt_a.to_str().unwrap().into()),
     };
     let result = detect_cross_agent_sibling_target("agent-a", &binding_a, &nested);
-    assert_eq!(result, Some("agent-b".into()), "nested path inside sibling must detect");
+    assert_eq!(
+        result,
+        Some("agent-b".into()),
+        "nested path inside sibling must detect"
+    );
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -4606,14 +5049,33 @@ fn arch14_detect_sibling_passes_different_source() {
     arch14_git(&src2, &["init", "-b", "main"]);
     arch14_git(
         &src2,
-        &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "init"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
     );
     let wt_foreign = home.join("wt-foreign");
-    arch14_git(&src2, &["worktree", "add", wt_foreign.to_str().unwrap(), "-b", "feat/f"]);
+    arch14_git(
+        &src2,
+        &[
+            "worktree",
+            "add",
+            wt_foreign.to_str().unwrap(),
+            "-b",
+            "feat/f",
+        ],
+    );
     std::fs::write(
         wt_foreign.join(".agend-managed"),
         "agent=agent-c\nbranch=feat/f\n",
-    ).unwrap();
+    )
+    .unwrap();
     let binding_a = Binding {
         task_id: Some("t".into()),
         branch: Some("feat/a".into()),
@@ -4637,7 +5099,11 @@ fn arch14_detect_sibling_denies_symlink_into_sibling() {
         worktree: Some(wt_a.to_str().unwrap().into()),
     };
     let result = detect_cross_agent_sibling_target("agent-a", &binding_a, &alias);
-    assert_eq!(result, Some("agent-b".into()), "symlink alias into sibling must deny");
+    assert_eq!(
+        result,
+        Some("agent-b".into()),
+        "symlink alias into sibling must deny"
+    );
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -4656,7 +5122,11 @@ fn arch14_detect_sibling_denies_deep_nested_path() {
         worktree: Some(wt_a.to_str().unwrap().into()),
     };
     let result = detect_cross_agent_sibling_target("agent-a", &binding_a, &deep);
-    assert_eq!(result, Some("agent-b".into()), ">64-deep nested path must still deny");
+    assert_eq!(
+        result,
+        Some("agent-b".into()),
+        ">64-deep nested path must still deny"
+    );
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -4669,7 +5139,16 @@ fn arch14_detect_sibling_passes_scratch_nested_under_sibling() {
     arch14_git(&scratch, &["init", "-b", "scratch-main"]);
     arch14_git(
         &scratch,
-        &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "s"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "s",
+        ],
     );
     let binding_a = Binding {
         task_id: Some("t".into()),
@@ -4677,6 +5156,145 @@ fn arch14_detect_sibling_passes_scratch_nested_under_sibling() {
         worktree: Some(wt_a.to_str().unwrap().into()),
     };
     let result = detect_cross_agent_sibling_target("agent-a", &binding_a, &scratch);
-    assert_eq!(result, None, "independent scratch repo nested under sibling must pass");
+    assert_eq!(
+        result, None,
+        "independent scratch repo nested under sibling must pass"
+    );
     std::fs::remove_dir_all(&home).ok();
+}
+
+// ── #3479 PR-C: bare-checkout deny message steers to `git restore` ──────────
+// The classifier cannot tell a tracked-file pathspec from a branch name without
+// repo queries (spike SPIKE-3479.md, sub-problem 3), so the DENY stays exactly
+// as it is; only its MESSAGE now points at the two shapes that already pass the
+// shim. These four tests pin: the recommendation (RED), and three negative
+// controls proving the permission surface is byte-identical.
+
+/// RED (#3479): a bare `git checkout <path>` is denied as cross-branch — the
+/// message must recommend the two working alternatives so the agent is not
+/// steered to `cp` from a manual backup.
+#[test]
+fn bare_checkout_pathspec_deny_recommends_restore_3479() {
+    let action = classify(
+        "checkout",
+        &s(&["checkout", "scripts/foo.js"]),
+        &bound_binding("review/x", "/tmp/.worktrees/dev"),
+        false,
+        false,
+        true,
+    );
+    match action {
+        Action::Deny(r) => {
+            assert!(
+                r.contains(
+                    "cross-branch — assigned to 'review/x', cannot switch to 'scripts/foo.js'"
+                ),
+                "existing cross-branch sentence must stay intact: {r}"
+            );
+            assert!(
+                r.contains("git restore"),
+                "deny must recommend `git restore <path>`: {r}"
+            );
+            assert!(
+                r.contains("git checkout --"),
+                "deny must recommend `git checkout -- <path>`: {r}"
+            );
+        }
+        other => panic!("bare checkout <path> must stay a cross-branch DENY, got {other:?}"),
+    }
+}
+
+/// Negative control (#3479): the deny DISPOSITION for a bare pathspec checkout
+/// is unchanged — still `Action::Deny`, no permission widening.
+#[test]
+fn bare_checkout_pathspec_still_denied_3479() {
+    let action = classify(
+        "checkout",
+        &s(&["checkout", "scripts/foo.js"]),
+        &bound_binding("review/x", "/tmp/.worktrees/dev"),
+        false,
+        false,
+        true,
+    );
+    assert!(
+        matches!(action, Action::Deny(_)),
+        "bare `git checkout <path>` must remain denied (message-only change), got {action:?}"
+    );
+}
+
+/// Negative control (#3479): the two already-working restore shapes still pass —
+/// `checkout -- <path>` (is_pathspec_restore) and bare `restore <path>`.
+#[test]
+fn restore_shapes_still_pass_the_shim_3479() {
+    assert_eq!(
+        classify(
+            "checkout",
+            &s(&["checkout", "--", "scripts/foo.js"]),
+            &bound_binding("review/x", "/tmp/.worktrees/dev"),
+            false,
+            false,
+            true,
+        ),
+        Action::ChdirPass("/tmp/.worktrees/dev".into()),
+        "`git checkout -- <path>` must keep passing (pathspec restore)"
+    );
+    assert_eq!(
+        classify(
+            "restore",
+            &s(&["restore", "scripts/foo.js"]),
+            &bound_binding("review/x", "/tmp/.worktrees/dev"),
+            false,
+            false,
+            true,
+        ),
+        Action::ChdirPass("/tmp/.worktrees/dev".into()),
+        "bare `git restore <path>` must keep passing"
+    );
+}
+
+/// Negative control (#3479): a genuine branch switch is still denied and its
+/// existing cross-branch sentence survives verbatim inside the message.
+#[test]
+fn real_branch_switch_still_denied_with_existing_text_3479() {
+    let action = classify(
+        "checkout",
+        &s(&["checkout", "other-branch"]),
+        &bound_binding("review/x", "/tmp/.worktrees/dev"),
+        false,
+        false,
+        true,
+    );
+    match action {
+        Action::Deny(r) => assert!(
+            r.contains("cross-branch — assigned to 'review/x', cannot switch to 'other-branch'"),
+            "existing branch-switch deny sentence must survive verbatim: {r}"
+        ),
+        other => panic!("real branch switch must stay denied, got {other:?}"),
+    }
+}
+
+#[test]
+fn bound_worktree_inventory_is_read_only() {
+    let binding = bound_binding("feature", "/tmp/work");
+    for args in [
+        vec!["worktree", "list", "--porcelain"],
+        vec!["worktree", "list", "--porcelain", "-z"],
+    ] {
+        assert!(matches!(
+            classify_argv(&s(&args), &binding, false, false, true),
+            Action::ChdirPass(ref dir) if dir == "/tmp/work"
+        ));
+        assert!(matches!(
+            classify_argv(&s(&args), &Binding::default(), false, false, true),
+            Action::Deny(_)
+        ));
+    }
+    for op in ["add", "remove", "prune", "repair", "move", "lock", "unlock"] {
+        for args in [vec!["worktree", op], vec!["worktree", "list", op]] {
+            assert!(matches!(
+                classify_argv(&s(&args), &binding, false, false, true),
+                Action::Deny(_)
+            ));
+        }
+    }
 }

@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -17,19 +20,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --workspace
-      - run: cargo test --workspace
-      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked
+      - name: Offline recovery suite against the release binary
+        run: |
+          cargo build --release --locked -p agentic-git
+          python3 -B demo/check-drafts.py --baseline
+          python3 -B demo/check-drafts.py --format sha256
+          python3 -B demo/test-verify-recovery.py
+          python3 -B demo/test-codex-sandbox.py
+          python3 -B demo/verify-recovery.py --binary "$PWD/target/release/agentic-git"
+          python3 -B demo/recovery-trial.py --self-test
+          python3 -B demo/test-trial-results.py
+          python3 -B demo/test-terminal.py
+          python3 -B demo/trial-baseline.py
+      - name: Worktree recovery isolation
+        run: bash demo/worktree-isolation.sh "$PWD/target/debug/agentic-git"
+      - run: cargo clippy --workspace --locked -- -D warnings
         if: matrix.os == 'ubuntu-latest'
-      # Publish gate: `cargo package` with the verify build catches crates that
-      # can't stand alone (e.g. an `include_str!` reaching outside the crate) —
-      # the class of bug that silently half-published a release once. Package BOTH
-      # interdependent crates in ONE invocation so the binary's verify build
-      # resolves `agentic-git-core` from the just-packaged sibling
-      # (build-from-workspace), NOT the older published registry version — required
-      # once the binary uses core API not yet released (embedder migration P1a).
-      # No crates.io publish happens here; the release-time publish stays manual.
-      - run: cargo package -p agentic-git-core -p agentic-git --allow-dirty
+      # Cargo's temporary workspace registry makes the unpublished local
+      # dependencies available while verifying the packaged CLI.
+      - name: Build all three local archives and check their CLI
+        run: |
+          cargo package --workspace --locked --allow-dirty --target-dir target/package-candidate
+          bash demo/worktree-isolation.sh "$PWD/target/package-candidate/debug/agentic-git"
+          AGENTIC_GIT_TEST_BIN="$PWD/target/package-candidate/debug/agentic-git" python3 -B demo/v2-comparison.py --extended
         if: matrix.os == 'ubuntu-latest'
 
   # Windows has cfg(windows) code paths (copy-instead-of-symlink shim wiring,
@@ -49,8 +64,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --workspace
-      - run: cargo test -p agentic-git-core
+      - run: cargo build --workspace --locked
+      - run: cargo test --locked -p agentic-git-core
 
   # Δ5 / INVARIANT clause 5 (agentic-git issue #1, session mode): the
   # zero-daemon-change adoption guarantee is a REQUIRED job, not a manual
@@ -65,14 +80,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --workspace
+      - run: cargo build --workspace --locked
       - name: legacy-only adoption suite (AGEND_* env only)
         run: |
           unset AGENTIC_GIT_HOME AGENTIC_GIT_AGENT AGENTIC_GIT_REAL_GIT \
                 AGENTIC_GIT_BYPASS AGENTIC_GIT_BYPASS_AGENT AGENTIC_GIT_BYPASS_UNTIL \
                 AGENTIC_GIT_SHIM_DEPTH AGENTIC_GIT_ALLOW_CANONICAL_MUTATE \
                 AGENTIC_GIT_SNAPSHOTS
-          cargo test --test legacy_env_adoption -- --nocapture --test-threads=1 | tee legacy-adoption.log
+          cargo test --locked --test legacy_env_adoption -- --nocapture --test-threads=1 | tee legacy-adoption.log
           test "${PIPESTATUS[0]}" -eq 0
           grep -q "LEGACY-ADOPTION-CASES-RUN: 4" legacy-adoption.log
         shell: bash

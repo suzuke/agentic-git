@@ -13,8 +13,14 @@ fn reset_only_destructive_with_hard_merge_keep() {
     assert_eq!(destructive_op_slug(&s(&["reset", "--soft"])), None);
     assert_eq!(destructive_op_slug(&s(&["reset", "HEAD~1"])), None);
     assert_eq!(destructive_op_slug(&s(&["reset", "--hard"])), Some("reset"));
-    assert_eq!(destructive_op_slug(&s(&["reset", "--merge"])), Some("reset"));
+    assert_eq!(
+        destructive_op_slug(&s(&["reset", "--merge"])),
+        Some("reset")
+    );
     assert_eq!(destructive_op_slug(&s(&["reset", "--keep"])), Some("reset"));
+    assert_eq!(destructive_op_slug(&s(&["reset", "--ha"])), Some("reset"));
+    assert_eq!(destructive_op_slug(&s(&["reset", "--mer"])), Some("reset"));
+    assert_eq!(destructive_op_slug(&s(&["reset", "--", "--hard"])), None);
     assert_eq!(
         destructive_op_slug(&s(&["reset", "--hard", "HEAD~1"])),
         Some("reset")
@@ -22,10 +28,10 @@ fn reset_only_destructive_with_hard_merge_keep() {
 }
 
 #[test]
-fn clean_only_destructive_with_force_combos() {
-    assert_eq!(destructive_op_slug(&s(&["clean"])), None);
+fn clean_can_delete_without_force_when_configured_or_interactive() {
+    assert_eq!(destructive_op_slug(&s(&["clean"])), Some("clean"));
     assert_eq!(destructive_op_slug(&s(&["clean", "-n"])), None);
-    assert_eq!(destructive_op_slug(&s(&["clean", "-d"])), None);
+    assert_eq!(destructive_op_slug(&s(&["clean", "-d"])), Some("clean"));
     assert_eq!(destructive_op_slug(&s(&["clean", "-f"])), Some("clean"));
     assert_eq!(destructive_op_slug(&s(&["clean", "-fd"])), Some("clean"));
     assert_eq!(destructive_op_slug(&s(&["clean", "-fdx"])), Some("clean"));
@@ -55,7 +61,10 @@ fn checkout_only_destructive_for_pathspec_or_force() {
     // is denied upstream, never reaching here) is far cheaper than missing a
     // real `checkout <path>` that discards work. See the full matrix in
     // `checkout_destructive_matrix_covers_pathspec_restore`.
-    assert_eq!(destructive_op_slug(&s(&["checkout", "main"])), Some("checkout"));
+    assert_eq!(
+        destructive_op_slug(&s(&["checkout", "main"])),
+        Some("checkout")
+    );
     assert_eq!(destructive_op_slug(&s(&["checkout", "-b", "x"])), None);
     assert_eq!(
         destructive_op_slug(&s(&["checkout", "--", "file.txt"])),
@@ -77,6 +86,23 @@ fn checkout_only_destructive_for_pathspec_or_force() {
 
 #[test]
 fn restore_destructive_unless_staged_only() {
+    for args in [
+        &["restore", "--", "-S"][..],
+        &["restore", "--", "--staged"],
+        &["restore", "--staged", "-qW", "--", "file"],
+        &["restore", "--staged", "--work", "--", "file"],
+        &["restore", "-SW", "file"],
+        &["restore", "--staged", "--no-staged", "--", "file"],
+        &["restore", "-sSHA", "file"],
+        &["restore", "--pathspec-from-file", "-S"],
+        &["restore", "--pathspec-fr", "--staged"],
+    ] {
+        assert_eq!(destructive_op_slug(&s(args)), Some("restore"), "{args:?}");
+    }
+    assert_eq!(
+        destructive_op_slug(&s(&["restore", "-qS", "--", "-W"])),
+        None
+    );
     assert_eq!(
         destructive_op_slug(&s(&["restore", "file.txt"])),
         Some("restore")
@@ -109,18 +135,20 @@ fn checkout_destructive_matrix_covers_pathspec_restore() {
     // Destructive — worktree overwrite (fail-safe default catches every
     // reachable spelling incl. flag-forms with no positional):
     for argv in [
-        vec!["checkout", "--", "f.txt"],                 // explicit pathspec sep
-        vec!["checkout", "-f", "feat/x"],                // force
-        vec!["checkout", "--force"],                     // force, no arg
-        vec!["checkout", "f.txt"],                       // bare pathspec
-        vec!["checkout", "HEAD", "f.txt"],               // tree-ish + pathspec
-        vec!["checkout", "abc123", "src/"],              // sha + pathspec
-        vec!["checkout", "-p", "f.txt"],                 // patch mode
-        vec!["checkout", "--ours", "f.txt"],             // conflict side restore
-        vec!["checkout", "--theirs", "f.txt"],           // conflict side restore
-        vec!["checkout", "--pathspec-from-file=ps"],     // review-2 repro: NO positional
-        vec!["checkout", "--pathspec-from-file", "ps"],  // space-separated form
-        vec!["checkout", "main"],                        // ambiguous 1-arg → bias to snapshot
+        vec!["checkout", "--", "f.txt"],             // explicit pathspec sep
+        vec!["checkout", "-f", "feat/x"],            // force
+        vec!["checkout", "--force"],                 // force, no arg
+        vec!["checkout", "f.txt"],                   // bare pathspec
+        vec!["checkout", "HEAD", "f.txt"],           // tree-ish + pathspec
+        vec!["checkout", "abc123", "src/"],          // sha + pathspec
+        vec!["checkout", "-p", "f.txt"],             // patch mode
+        vec!["checkout", "--ours", "f.txt"],         // conflict side restore
+        vec!["checkout", "--theirs", "f.txt"],       // conflict side restore
+        vec!["checkout", "--pathspec-from-file=ps"], // review-2 repro: NO positional
+        vec!["checkout", "--pathspec-from-file", "ps"], // space-separated form
+        vec!["checkout", "--pathspec-from-file", "-b"],
+        vec!["checkout", "-b", "new", "-qf"],
+        vec!["checkout", "main"], // ambiguous 1-arg → bias to snapshot
     ] {
         assert_eq!(
             destructive_op_slug(&s(&argv)),
@@ -130,10 +158,10 @@ fn checkout_destructive_matrix_covers_pathspec_restore() {
     }
     // NOT destructive — pure branch create, or a no-op empty invocation:
     for argv in [
-        vec!["checkout", "-b", "feat/x"],           // create branch
-        vec!["checkout", "-B", "feat/x"],           // create/reset branch ref
-        vec!["checkout", "--orphan", "gh-pages"],   // orphan branch
-        vec!["checkout"],                           // no args → git errors, no-op
+        vec!["checkout", "-b", "feat/x"],         // create branch
+        vec!["checkout", "-B", "feat/x"],         // create/reset branch ref
+        vec!["checkout", "--orphan", "gh-pages"], // orphan branch
+        vec!["checkout"],                         // no args → git errors, no-op
     ] {
         assert_eq!(
             destructive_op_slug(&s(&argv)),
@@ -149,6 +177,11 @@ fn checkout_destructive_matrix_covers_pathspec_restore() {
 /// snapshotted (cross-branch is denied upstream; a clean move loses nothing).
 #[test]
 fn switch_force_discard_forms_are_destructive() {
+    assert_eq!(
+        destructive_op_slug(&s(&["switch", "-qf", "feat/x"])),
+        Some("switch")
+    );
+    assert_eq!(destructive_op_slug(&s(&["switch", "-q", "feat/x"])), None);
     assert_eq!(destructive_op_slug(&s(&["switch", "feat/x"])), None);
     assert_eq!(destructive_op_slug(&s(&["switch", "-c", "feat/x"])), None);
     assert_eq!(
@@ -245,7 +278,10 @@ fn snapshot_ref_name_is_ref_name_safe_and_roundtrips() {
     );
     // No characters git disallows in a ref component.
     for bad in ['~', '^', ':', '?', '*', '[', '\\', ' '] {
-        assert!(!refname.contains(bad), "{refname:?} must not contain {bad:?}");
+        assert!(
+            !refname.contains(bad),
+            "{refname:?} must not contain {bad:?}"
+        );
     }
     let (who, op) = parse_snapshot_ref(&refname).expect("must parse own format");
     assert_eq!(who, "agent-x");
@@ -271,11 +307,7 @@ fn push_guard_text_layer_catches_every_documented_spelling() {
             "origin",
             "refs/agentic-git/snapshots/*:refs/agentic-git/snapshots/*",
         ],
-        vec![
-            "push",
-            "origin",
-            "+agentic-git/snapshots/x:refs/heads/y",
-        ],
+        vec!["push", "origin", "+agentic-git/snapshots/x:refs/heads/y"],
     ] {
         let violation = snapshot_push_violation(&s(&argv), wt);
         assert!(
@@ -308,7 +340,10 @@ fn push_guard_normal_push_never_denied_by_text_layer() {
         // a nonexistent worktree path it can never match, so any denial here
         // would have to come from the (over-eager) text layer.
         let violation = snapshot_push_violation(&s(&argv), wt);
-        assert!(violation.is_none(), "{argv:?} must not be denied: {violation:?}");
+        assert!(
+            violation.is_none(),
+            "{argv:?} must not be denied: {violation:?}"
+        );
     }
 }
 
@@ -397,10 +432,7 @@ fn create_snapshot_head_less_omits_parent_and_captures_content() {
 
     // Content-level capture: both tracked-to-be and untracked files present.
     let show_a = git_real(&git, &["show", &format!("{refname}:a.txt")], &dir);
-    assert_eq!(
-        String::from_utf8_lossy(&show_a.stdout),
-        "tracked-to-be\n"
-    );
+    assert_eq!(String::from_utf8_lossy(&show_a.stdout), "tracked-to-be\n");
     let show_u = git_real(&git, &["show", &format!("{refname}:untracked.txt")], &dir);
     assert_eq!(
         String::from_utf8_lossy(&show_u.stdout),
@@ -440,17 +472,16 @@ fn create_snapshot_commit_date_is_now_not_epoch() {
     init_repo(&git, &dir, true);
     std::fs::write(dir.join("README.md"), "dirty\n").unwrap();
     let refname = create_snapshot(&git, &dir, "agent-d", "reset").expect("must succeed");
-    let out = git_real(
-        &git,
-        &["log", "-1", "--format=%ct", &refname],
-        &dir,
-    );
+    let out = git_real(&git, &["log", "-1", "--format=%ct", &refname], &dir);
     let ts: i64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    assert!((now - ts).abs() < 120, "snapshot committer date must be ~now, got {ts}, now={now}");
+    assert!(
+        (now - ts).abs() < 120,
+        "snapshot committer date must be ~now, got {ts}, now={now}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -463,20 +494,31 @@ fn prune_refs_removes_only_expired_and_never_the_excluded_ref() {
 
     let make_ref_at = |refname: &str, committer_date: &str| {
         let out = Command::new(&git)
-            .args(["-C", dir.to_str().unwrap(), "commit-tree", &format!("{head}^{{tree}}"), "-p", &head, "-m", "snap"])
+            .args([
+                "-C",
+                dir.to_str().unwrap(),
+                "commit-tree",
+                &format!("{head}^{{tree}}"),
+                "-p",
+                &head,
+                "-m",
+                "snap",
+            ])
             .env("AGENTIC_GIT_BYPASS", "1")
             .env("AGEND_GIT_BYPASS", "1")
             .env("GIT_AUTHOR_DATE", committer_date)
             .env("GIT_COMMITTER_DATE", committer_date)
             .output()
             .expect("commit-tree");
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
         assert!(
-            git_real(&git, &["update-ref", refname, &sha], &dir)
-                .status
-                .success()
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
         );
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(git_real(&git, &["update-ref", refname, &sha], &dir)
+            .status
+            .success());
     };
 
     let now_secs = SystemTime::now()
@@ -486,9 +528,9 @@ fn prune_refs_removes_only_expired_and_never_the_excluded_ref() {
     let thirty_days_ago = format!("@{} +0000", now_secs - 30 * 24 * 60 * 60);
     let now_ident = format!("@{now_secs} +0000");
 
-    let old_ref = format!("{SNAPSHOT_REF_PREFIX}me/old-0-reset");
-    let fresh_ref = format!("{SNAPSHOT_REF_PREFIX}me/fresh-0-reset");
-    let just_created_ref = format!("{SNAPSHOT_REF_PREFIX}me/justcreated-0-reset");
+    let old_ref = format!("{SNAPSHOT_REF_PREFIX}me/20000101T000000Z-0-reset");
+    let fresh_ref = format!("{SNAPSHOT_REF_PREFIX}me/20000101T000000Z-1-reset");
+    let just_created_ref = format!("{SNAPSHOT_REF_PREFIX}me/20000101T000000Z-2-reset");
     // 30 days ago — well past the 7-day default TTL.
     make_ref_at(&old_ref, &thirty_days_ago);
     // Fresh — well within TTL.
@@ -497,9 +539,17 @@ fn prune_refs_removes_only_expired_and_never_the_excluded_ref() {
     // created" — Δd's belt-and-suspenders self-prune immunity).
     make_ref_at(&just_created_ref, &thirty_days_ago);
 
-    let pruned = prune_refs(&git, &dir, DEFAULT_TTL_SECS, Some(just_created_ref.as_str()))
-        .expect("prune must succeed");
-    assert!(pruned.contains(&old_ref), "expired ref must be pruned: {pruned:?}");
+    let pruned = prune_refs(
+        &git,
+        &dir,
+        DEFAULT_TTL_SECS,
+        Some(just_created_ref.as_str()),
+    )
+    .expect("prune must succeed");
+    assert!(
+        pruned.contains(&old_ref),
+        "expired ref must be pruned: {pruned:?}"
+    );
     assert!(
         !pruned.contains(&fresh_ref),
         "fresh ref must NOT be pruned: {pruned:?}"
@@ -530,13 +580,13 @@ fn push_guard_commit_layer_catches_rev_suffix_and_laundered_branch() {
     );
     let snap_sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let snap_ref = format!("{SNAPSHOT_REF_PREFIX}me/x-0-reset");
-    assert!(git_real(&git, &["update-ref", &snap_ref, &snap_sha], &dir).status.success());
+    assert!(git_real(&git, &["update-ref", &snap_ref, &snap_sha], &dir)
+        .status
+        .success());
     // Launder into a branch pointed straight at the snapshot tip.
-    assert!(
-        git_real(&git, &["branch", "laundered", &snap_sha], &dir)
-            .status
-            .success()
-    );
+    assert!(git_real(&git, &["branch", "laundered", &snap_sha], &dir)
+        .status
+        .success());
 
     let wt = dir.to_str().unwrap();
     for src in [
@@ -554,7 +604,10 @@ fn push_guard_commit_layer_catches_rev_suffix_and_laundered_branch() {
 
     // A normal branch (tip is the ORIGINAL head, not a snapshot) is allowed.
     let allowed = snapshot_push_violation(&s(&["push", "origin", "main:refs/heads/main2"]), wt);
-    assert!(allowed.is_none(), "a non-snapshot branch push must be allowed: {allowed:?}");
+    assert!(
+        allowed.is_none(),
+        "a non-snapshot branch push must be allowed: {allowed:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -574,4 +627,119 @@ fn list_snapshots_and_parse_round_trip_on_a_real_ref() {
     assert!(rows[0].subject.contains("cherry-pick snapshot"));
     assert!(!rows[0].when.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `<seq>` must be allocated across the whole `(who, <utc-ts>)` bucket, not per
+/// op slug: `resolve_restore_target` orders on `(<utc-ts>, <seq>)`, so two ops
+/// sharing a seq in one bucket tie and the winner falls out of `for-each-ref`
+/// order instead of creation order.
+#[test]
+fn unique_ref_name_allocates_seq_across_op_slugs_in_one_bucket() {
+    let git = resolve_real_git();
+    let dir = tempdir("seq-bucket");
+    init_repo(&git, &dir, true);
+    let who = "agent-seq";
+    let ts = "20260726T041500Z";
+
+    // A snapshot already exists in this bucket, taken by a DIFFERENT op.
+    let head = rev_parse(&git, &dir, "HEAD");
+    let taken = snapshot_ref_name(who, ts, 0, "checkout");
+    assert!(
+        git_real(&git, &["update-ref", &taken, &head], &dir)
+            .status
+            .success(),
+        "seeding the existing bucket ref must succeed"
+    );
+
+    let allocated =
+        unique_ref_name(&git, &dir, who, ts, "reset").expect("a name must be allocatable");
+
+    assert_eq!(
+        allocated,
+        snapshot_ref_name(who, ts, 1, "reset"),
+        "seq 0 is already taken in this bucket (by `{taken}`), so the next op \
+         must get seq 1 — a per-slug seq leaves both at 0 and ties the \
+         restore order"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parallel_first_snapshots_keep_every_ref_and_share_one_worktree_id() {
+    let git = resolve_real_git();
+    let dir = tempdir("parallel");
+    init_repo(&git, &dir, true);
+    std::fs::write(dir.join("README.md"), "pending").unwrap();
+    let barrier = std::sync::Barrier::new(8);
+    let names = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    create_snapshot(&git, &dir, "same-agent", "reset").unwrap()
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .map(|j| j.join().unwrap())
+            .collect::<HashSet<_>>()
+    });
+    assert_eq!(names.len(), 8);
+    let id = worktree_id(&git, &dir, false).unwrap().unwrap();
+    let rows = list_snapshots(&git, &dir).unwrap();
+    assert_eq!(rows.len(), 8);
+    assert!(rows
+        .iter()
+        .all(|r| r.origin == id && names.contains(&r.refname)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn large_index_snapshot_matches_fresh_content_and_leaves_staging_intact() {
+    let git = resolve_real_git();
+    let dir = tempdir("large-seed");
+    init_repo(&git, &dir, true);
+    let run = |args: &[&str]| {
+        let out = git_real(&git, args, &dir);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let index = dir.join(".git/index");
+    let tmp = dir.join(".git/probe");
+    // Exercise the threshold without creating thousands of files on disk.
+    for i in 0..780 {
+        let name = format!("f-{i}-{}", "p".repeat(130));
+        std::fs::write(dir.join(name), "data").unwrap();
+    }
+    std::fs::write(dir.join("gone"), "delete me").unwrap();
+    std::fs::write(dir.join("README.md"), "staged").unwrap();
+    run(&["add", "-A"]);
+    let before = std::fs::read(&index).unwrap();
+    seed_index(&git, &dir, &index, &tmp).unwrap();
+    assert_eq!(std::fs::read(&tmp).unwrap(), before);
+    std::fs::remove_file(&tmp).unwrap();
+    std::fs::remove_file(dir.join("gone")).unwrap();
+    std::fs::write(dir.join("README.md"), "actual").unwrap();
+    std::fs::write(dir.join("new.txt"), "notes").unwrap();
+    std::fs::write(dir.join(".agend-managed"), "reserved").unwrap();
+    let reference = create_snapshot(&git, &dir, "alpha", "reset").unwrap();
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    assert_eq!(run(&["show", &format!("{reference}:README.md")]), b"actual");
+    assert_eq!(run(&["show", &format!("{reference}:new.txt")]), b"notes");
+    assert!(run(&["ls-tree", &reference, "--", "gone", ".agend-managed"]).is_empty());
+
+    // A fresh index must be used if stat checks could skip a modified entry.
+    run(&["update-index", "--assume-unchanged", "README.md"]);
+    seed_index(&git, &dir, &index, &tmp).unwrap();
+    assert!(!tmp.exists());
+    let fresh = create_snapshot(&git, &dir, "alpha", "reset").unwrap();
+    assert_eq!(
+        run(&["rev-parse", &format!("{reference}^{{tree}}")]),
+        run(&["rev-parse", &format!("{fresh}^{{tree}}")])
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

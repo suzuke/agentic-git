@@ -7,6 +7,14 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
+mod branch;
+mod checkout;
+mod opencode;
+mod worktree;
+pub(crate) use branch::guard_shared_branch;
+pub(crate) use checkout::checkout_target;
+pub(crate) use worktree::{bound_path_directory, restore_targets};
+
 // ── Classification ──────────────────────────────────────────────────────
 
 #[derive(Debug, PartialEq, Eq)]
@@ -42,7 +50,7 @@ pub(crate) enum Action {
 // source, so there is nothing left to drift. Call sites use it directly.
 pub(crate) use agentic_git_core::protected_refs::is_protected_ref;
 
-/// #1463 (A): is the current working directory a git repo whose object store is
+/// #1463/#3498: is the effective git target a repo whose object store is
 /// SEPARATE from the bound worktree's (a foreign / scratch repo, e.g. a test
 /// incubator)? When true a mutating command was aimed at THAT repo, not the
 /// worktree — passing it through avoids hijacking it into the worktree (the
@@ -51,9 +59,11 @@ pub(crate) use agentic_git_core::protected_refs::is_protected_ref;
 /// protection). SAFETY: canonical and EVERY sibling worktree resolve to
 /// canonical's commondir, so a `true` here can ONLY mean a genuinely-separate
 /// store the agent cannot use to reach canonical / shared refs / a sibling.
-pub(crate) fn cwd_is_foreign_repo(binding: &Binding) -> bool {
+/// Leading `-C` routing passes its resolved effective directory here so an
+/// explicit target is not mistaken for the bound process cwd.
+pub(crate) fn target_is_foreign_repo(binding: &Binding, target: &Path) -> bool {
     // GIT_DIR / GIT_COMMON_DIR / GIT_WORK_TREE retarget git independently of the
-    // cwd `.git` discovery this check relies on → fail-closed.
+    // target's `.git` discovery this check relies on → fail-closed.
     if env::var_os("GIT_DIR").is_some()
         || env::var_os("GIT_COMMON_DIR").is_some()
         || env::var_os("GIT_WORK_TREE").is_some()
@@ -64,11 +74,19 @@ pub(crate) fn cwd_is_foreign_repo(binding: &Binding) -> bool {
         Some(ref w) => w,
         None => return false,
     };
-    let cwd = match env::current_dir() {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    paths_are_foreign(&cwd, Path::new(wt))
+    paths_are_foreign(target, Path::new(wt))
+}
+
+/// #3142: a bound agent's read-only git command must stay in a cwd that is not
+/// inside any repository. `paths_are_foreign` intentionally fails closed when
+/// the cwd has no commondir; that is correct for foreign-repo mutation policy,
+/// but a read-only `rev-parse`/`status` would otherwise be redirected into the
+/// bound worktree and report a false repository. The caller uses this only for
+/// the bare cwd path; leading `-C` target policy remains unchanged.
+pub(crate) fn cwd_is_nonrepo() -> bool {
+    env::current_dir()
+        .map(|cwd| find_git_dir(&cwd).is_none())
+        .unwrap_or(false)
 }
 
 /// #2234 (C): pure decision — is `cwd` the agent's stale WORKSPACE clone rather
@@ -140,7 +158,14 @@ pub(crate) fn warn_workspace_drift_once(
     if !is_workspace_clone_drift(home, agent, &cwd_c, worktree) {
         return false;
     }
-    eprintln!("{}", drift_warning_message(&cwd_c, worktree));
+    if output::full_diagnostics() {
+        eprintln!("{}", drift_warning_message(&cwd_c, worktree));
+    } else {
+        eprintln!(
+            "agentic-git: warning #2234 cwd/worktree drift. Edits in {cwd_c:?} are separate from \
+             {worktree:?}. Check both directories before committing."
+        );
+    }
     write_git_event_typed(
         home,
         agent,
@@ -214,6 +239,7 @@ pub(crate) fn is_mutating_local(subcmd: &str) -> bool {
         "commit"
             | "pull"
             | "reset"
+            | "clean"
             | "revert"
             | "cherry-pick"
             | "stash"
@@ -247,6 +273,9 @@ pub(crate) fn is_mutating_local(subcmd: &str) -> bool {
 /// subcommand) is skipped — `args[1..]` are scanned for a ref-mutating flag or a
 /// positional ref name.
 pub(crate) fn branch_tag_names_ref(subcmd: &str, args: &[String]) -> bool {
+    if subcmd == "branch" && branch::may_write(args) {
+        return true;
+    }
     if !matches!(subcmd, "branch" | "tag") {
         return false;
     }
@@ -311,11 +340,30 @@ pub(crate) fn active_bypass_layer() -> &'static str {
     }
 }
 
-/// #1463 (A) + #2027: convert a bound-agent `ChdirPass` into `Passthrough` when
-/// cwd is a foreign repo AND the command is a local mutating one (#1463) or a
-/// ref-naming `branch`/`tag` (#2027). Pure so the matrix is unit-testable;
-/// everything else (push/checkout ChdirPass, Deny, already-Passthrough) is
-/// returned unchanged.
+/// #1463 (A) + #2027 + sparse-pollution fix: convert a bound-agent `ChdirPass`
+/// into `Passthrough` when cwd is a foreign repo AND the command is a local
+/// mutating one (#1463), a ref-naming `branch`/`tag` (#2027), or
+/// `sparse-checkout`. Pure so the matrix is unit-testable; everything else
+/// (push/checkout ChdirPass, Deny, already-Passthrough) is returned unchanged.
+///
+/// `sparse-checkout` rationale: it falls to classify's `_` default arm
+/// (bound → ChdirPass) yet mutates per-repo state on disk. In a FOREIGN repo
+/// it must run against THAT repo — otherwise a third-party tool's
+/// cwd-targeted invocation (Claude Code's plugin marketplace sync,
+/// `git sparse-checkout set plugins/<x>` with cwd = the marketplace clone) is
+/// redirected into the caller's bound worktree, writes `core.sparseCheckout`
+/// plus cone patterns into `config.worktree`, and silently EMPTIES the
+/// agent's working tree while `git status` keeps reporting clean (four fleet
+/// incidents, pattern `plugins/grafana-mcp`). Deliberately NOT added to
+/// `is_mutating_local`: that list also gates `strip_target_overrides`, and
+/// stripping `-C` from `git -C <dir> sparse-checkout` would break legit
+/// helpers (see the #1463 (B) rationale). The flip side (#2950 primary
+/// review): because the `-C` survives, `sparse-checkout` must also stay OUT
+/// of `KNOWN_SUBCOMMANDS` — behind a leading `-C` the cwd-based foreign guard
+/// here never fires, and the surviving `-C` would carry the write to any
+/// non-foreign target, canonical included. Only the bare (cwd-targeted) form
+/// is a policy path. Inline single-token check per the #2950 KISS review —
+/// no new predicate abstraction.
 pub(crate) fn apply_foreign_repo_passthrough(
     action: Action,
     subcmd: &str,
@@ -334,10 +382,48 @@ pub(crate) fn apply_foreign_repo_passthrough(
             action
         };
     }
-    if is_mutating_local(subcmd) || branch_tag_names_ref(subcmd, args) {
+    if is_mutating_local(subcmd)
+        || branch_tag_names_ref(subcmd, args)
+        || subcmd == "sparse-checkout"
+    {
         return Action::Passthrough;
     }
     action
+}
+
+/// #3142: convert only the bound read-only commands to passthrough when the
+/// caller cwd is not inside a repository. Mutating commands retain their
+/// existing bound-worktree policy; leading `-C` routing is handled separately.
+pub(crate) fn apply_nonrepo_read_passthrough(
+    action: Action,
+    subcmd: &str,
+    cwd_nonrepo: bool,
+) -> Action {
+    if cwd_nonrepo
+        && matches!(action, Action::ChdirPass(_))
+        && matches!(
+            subcmd,
+            "status"
+                | "log"
+                | "diff"
+                | "show"
+                | "blame"
+                | "ls-files"
+                | "ls-tree"
+                | "rev-parse"
+                | "fetch"
+                | "remote"
+                | "branch"
+                | "tag"
+                | "describe"
+                | "shortlog"
+                | "reflog"
+        )
+    {
+        Action::Passthrough
+    } else {
+        action
+    }
 }
 
 /// #1463: index of the real subcommand in `args` — the first non-option token,
@@ -425,7 +511,7 @@ pub(crate) fn effective_cwd_through_globals(args: &[String], sub_idx: usize) -> 
 /// canonical protection.
 pub(crate) fn strip_target_overrides(args: &[String]) -> Vec<String> {
     let sub_idx = match subcommand_index(args) {
-        Some(i) if is_mutating_local(args[i].as_str()) => {
+        Some(i) if is_mutating_local(&args[i]) || worktree::routed_paths(&args[i]) => {
             if args[i].as_str() == "submodule" && !submodule_op_is_write(&args[i + 1..]) {
                 return args.to_vec();
             }
@@ -577,8 +663,8 @@ pub(crate) fn classify(
         // binding); `git reset --hard` remains the agent's self-recovery tool.
         // Deferred to follow-up (ref/porcelain nuance, not index plumbing):
         // `restore --staged`, `update-ref`, `symbolic-ref`.
-        "commit" | "pull" | "reset" | "revert" | "cherry-pick" | "stash" | "merge" | "rebase"
-        | "am" | "add" | "rm" | "mv" | "read-tree" | "update-index" | "apply" => {
+        "commit" | "pull" | "reset" | "clean" | "revert" | "cherry-pick" | "stash" | "merge"
+        | "rebase" | "am" | "add" | "rm" | "mv" | "read-tree" | "update-index" | "apply" => {
             if !bound {
                 return Action::Deny("unbound — no active task assignment".into());
             }
@@ -608,45 +694,16 @@ pub(crate) fn classify(
                 }
                 return Action::Deny("unbound — no active task assignment".into());
             }
-            // A `checkout <tree-ish> -- <pathspec>` restores working-tree paths
-            // from that tree; it does NOT switch branches (the bound branch is
-            // unchanged). Denying it as "cross-branch" broke the recovery
-            // layer's OWN documented restore — `git checkout <snapshot-ref> -- .`
-            // — leaving snapshots un-restorable without bypass (impl-review
-            // finding). Only `switch`, and `checkout` WITHOUT a `--` pathspec,
-            // are branch-switch shapes the cross-branch guard should judge.
-            let is_pathspec_restore =
-                args.first().is_some_and(|s| s == "checkout") && args.iter().any(|a| a == "--");
-            // Check for cross-branch attempt.
-            if let Some(ref assigned) = binding.branch {
-                if !is_pathspec_restore
-                    && !target_branch.is_empty()
-                    && target_branch != assigned
-                    && !target_branch.starts_with('-')
-                {
-                    // Sprint 57 Wave 2 Track D: gh post-merge cleanup exemption.
-                    if is_gh_post_merge_cleanup_checkout(target_branch, parent_is_gh) {
-                        return Action::SilentExempt {
-                            target_branch: target_branch.to_string(),
-                            reason: format!(
-                                "gh post-merge cleanup checkout to '{target_branch}' \
-                                 from binding-branch '{assigned}' \
-                                 (parent process detected as `gh`); \
-                                 PR merge already succeeded — silent exit avoids \
-                                 noisy false-positive deny on the operator's terminal"
-                            ),
-                        };
-                    }
-                    return Action::Deny(format!(
-                        "cross-branch — assigned to '{assigned}', cannot switch to '{target_branch}'"
-                    ));
-                }
-            }
-            if let Some(ref wt) = binding.worktree {
-                Action::ChdirPass(wt.clone())
-            } else {
-                Action::Deny("bound but no worktree path".into())
-            }
+            checkout::classify_bound(args, binding, parent_is_gh)
+        }
+        // Listing managed worktrees is a read. Keep every lifecycle action denied.
+        "worktree"
+            if args.get(1).is_some_and(|s| s == "list")
+                && args[2..]
+                    .iter()
+                    .all(|s| matches!(s.as_str(), "--porcelain" | "-z" | "-v" | "--verbose")) =>
+        {
+            deny_unbound_else_chdir(bound, binding)
         }
         // Worktree management: always deny (fleet-managed).
         "worktree" => Action::Deny(
@@ -660,13 +717,12 @@ pub(crate) fn classify(
         // update-index/apply (#1511), these need FLAG/ARG discrimination so the
         // read-only / working-tree forms aren't over-denied.
         //
-        // `restore`: only `--staged`/`-S` touches the INDEX (per-worktree →
-        // ChdirPass isolates a bound agent). A bare or `--worktree` restore
-        // touches the working tree only — left as a non-mutating passthrough
-        // (#1511fu scope; matches the operator's "don't block bare restore").
+        // A working-tree restore discards edits too. A managed caller that
+        // loses its assignment must never fall through to the caller's cwd.
+        // The operator's standalone working-tree restore remains available.
         "restore" => {
-            let touches_index = args.iter().any(|a| a == "--staged" || a == "-S");
-            if touches_index {
+            let touches_index = restore_targets(args.get(1..).unwrap_or_default()).index;
+            if is_agent_caller || touches_index {
                 deny_unbound_else_chdir(bound, binding)
             } else {
                 pass_unbound_else_chdir(bound, binding)
@@ -750,6 +806,12 @@ pub(crate) fn classify(
 // Groups (in `classify` order): read-only (status..reflog); config/help/passthrough
 // (config..clone); push; mutating (commit..apply); checkout/switch/worktree;
 // flag-discriminated (restore/update-ref/symbolic-ref).
+// `sparse-checkout` is DELIBERATELY absent (#2950 primary review): it is
+// outside `is_mutating_local`, so recognizing it here would let the caller's
+// `-C` survive `strip_target_overrides` on a bound `ChdirPass` and redirect
+// the write to any non-foreign target — including the canonical source repo.
+// The `-C` form therefore fails closed; the foreign-cwd incident shape is
+// handled by `apply_foreign_repo_passthrough` on the bare form.
 pub(crate) const KNOWN_SUBCOMMANDS: &[&str] = &[
     "status",
     "log",
@@ -775,6 +837,7 @@ pub(crate) const KNOWN_SUBCOMMANDS: &[&str] = &[
     "commit",
     "pull",
     "reset",
+    "clean",
     "revert",
     "cherry-pick",
     "stash",
@@ -838,6 +901,21 @@ pub(crate) fn classify_argv(
         .and_then(|i| args.get(i))
         .map(|s| s.as_str())
         .unwrap_or("");
+    // Keep the existing refusal for a clean behind global options. Routing
+    // an explicit directory to a different checkout can delete unrelated files.
+    if subcmd == "clean" && sub_idx.is_some_and(|i| i > 0) {
+        return Action::Deny(
+            "clean with leading git global options is unsupported; run git clean in the target worktree".into(),
+        );
+    }
+    // Only the exact, independently checked OpenCode snapshot protocol may
+    // preserve its secondary Git directory for staging. Do not make these
+    // plumbing commands globally known or strip the target from a rejected add.
+    if let Some(i) = sub_idx.filter(|&i| i > 0) {
+        if let Some(action) = opencode::classify_store(&args[..i], &args[i..], binding) {
+            return action;
+        }
+    }
     // reviewer4 ②③: a token resolved from BEHIND ≥1 leading global (`sub_idx > 0`)
     // that classify has no policy for is treated as an option hiding the real
     // subcommand → fail closed. `sub_idx == Some(0)` (no leading global) and
@@ -1183,8 +1261,22 @@ pub(crate) fn enforce_agent_canonical_bypass_deny(args: &[String]) {
     // #2379 ② (r6): the unique header + canonical-specific bypass live in a
     // testable formatter (so the no-"security"-wording meta-test covers THIS prose
     // too, not just the Action::Deny path) — it reuses the shared `deny_remedy_lines`.
-    for line in format_canonical_bypass_deny(&agent, sub) {
-        eprintln!("{line}");
+    if output::stderr() {
+        eprintln!(
+            "{}",
+            output::text(
+                "Blocked in the main checkout. Use the assigned worktree.",
+                "已攔下主目錄的操作。請在指定工作區執行。",
+            )
+        );
+        std::process::exit(1);
+    }
+    if output::full_diagnostics() {
+        for line in format_canonical_bypass_deny(&agent, sub) {
+            eprintln!("{line}");
+        }
+    } else {
+        eprintln!("agentic-git: DENIED git {sub} in the main checkout. Use the assigned worktree.");
     }
     std::process::exit(1);
 }
@@ -1219,8 +1311,7 @@ pub(crate) fn detect_cross_agent_sibling_target(
     binding: &Binding,
     target_dir: &Path,
 ) -> Option<String> {
-    let canonical = std::fs::canonicalize(target_dir)
-        .unwrap_or_else(|_| target_dir.to_path_buf());
+    let canonical = std::fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
     let (target_agent, _managed_root) = resolve_managed_marker(&canonical)?;
     if target_agent == agent {
         return None;

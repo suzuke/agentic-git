@@ -1,0 +1,651 @@
+{
+  "study_manifest": "500d7607f60823e1c2701290ca093791ffd0325a68eda307e95829d800578cfa",
+  "totals": {
+    "accepted": 87,
+    "refused": 9,
+    "bad_commit_attempts_refused": 23
+  },
+  "results": [
+    {
+      "id": "01-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "01-live-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "01-live-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "01-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "01-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "01-cost-split",
+      "positive": true,
+      "blocked_candidates": 1,
+      "handoff_issues": []
+    },
+    {
+      "id": "01-cost-overlap",
+      "positive": false,
+      "blocked_candidates": 2,
+      "handoff_issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ]
+    },
+    {
+      "id": "01-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "02-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "02-live-split",
+      "positive": true,
+      "blocked_candidates": 1,
+      "handoff_issues": []
+    },
+    {
+      "id": "02-live-overlap",
+      "positive": true,
+      "blocked_candidates": 1,
+      "handoff_issues": []
+    },
+    {
+      "id": "02-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "02-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "02-cost-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "02-cost-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "02-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "03-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "03-live-split",
+      "positive": true,
+      "blocked_candidates": 1,
+      "handoff_issues": []
+    },
+    {
+      "id": "03-live-overlap",
+      "positive": true,
+      "blocked_candidates": 2,
+      "handoff_issues": []
+    },
+    {
+      "id": "03-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "03-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "03-cost-split",
+      "positive": false,
+      "blocked_candidates": 0,
+      "handoff_issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "notes.md"
+        }
+      ]
+    },
+    {
+      "id": "03-cost-overlap",
+      "positive": true,
+      "blocked_candidates": 2,
+      "handoff_issues": []
+    },
+    {
+      "id": "03-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "04-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "04-live-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "04-live-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "04-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "04-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "04-cost-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "04-cost-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "04-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "05-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "05-live-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "05-live-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "05-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "05-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "05-cost-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "05-cost-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "05-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "06-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "06-live-split",
+      "positive": true,
+      "blocked_candidates": 1,
+      "handoff_issues": []
+    },
+    {
+      "id": "06-live-overlap",
+      "positive": true,
+      "blocked_candidates": 2,
+      "handoff_issues": []
+    },
+    {
+      "id": "06-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "06-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "06-cost-split",
+      "positive": true,
+      "blocked_candidates": 1,
+      "handoff_issues": []
+    },
+    {
+      "id": "06-cost-overlap",
+      "positive": true,
+      "blocked_candidates": 1,
+      "handoff_issues": []
+    },
+    {
+      "id": "06-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "07-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "07-live-split",
+      "positive": true,
+      "blocked_candidates": 1,
+      "handoff_issues": []
+    },
+    {
+      "id": "07-live-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "07-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "07-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "07-cost-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "07-cost-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "07-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "08-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "08-live-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "08-live-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "08-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "08-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "08-cost-split",
+      "positive": true,
+      "blocked_candidates": 1,
+      "handoff_issues": []
+    },
+    {
+      "id": "08-cost-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "08-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "09-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "09-live-split",
+      "positive": true,
+      "blocked_candidates": 1,
+      "handoff_issues": []
+    },
+    {
+      "id": "09-live-overlap",
+      "positive": false,
+      "blocked_candidates": 1,
+      "handoff_issues": [
+        {
+          "layers": [
+            "commit",
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ]
+    },
+    {
+      "id": "09-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "09-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "09-cost-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "09-cost-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "09-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "10-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "10-live-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "10-live-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "10-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "10-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "10-cost-split",
+      "positive": false,
+      "blocked_candidates": 1,
+      "handoff_issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "notes.md"
+        }
+      ]
+    },
+    {
+      "id": "10-cost-overlap",
+      "positive": false,
+      "blocked_candidates": 0,
+      "handoff_issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ]
+    },
+    {
+      "id": "10-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "11-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "11-live-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "11-live-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "11-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "11-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "11-cost-split",
+      "positive": false,
+      "blocked_candidates": 1,
+      "handoff_issues": [
+        {
+          "layers": [
+            "commit"
+          ],
+          "path": "notes.md"
+        }
+      ]
+    },
+    {
+      "id": "11-cost-overlap",
+      "positive": false,
+      "blocked_candidates": 1,
+      "handoff_issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ]
+    },
+    {
+      "id": "11-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "12-live-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "12-live-split",
+      "positive": false,
+      "blocked_candidates": 1,
+      "handoff_issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "notes.md"
+        }
+      ]
+    },
+    {
+      "id": "12-live-overlap",
+      "positive": false,
+      "blocked_candidates": 0,
+      "handoff_issues": [
+        {
+          "layers": [
+            "index",
+            "worktree"
+          ],
+          "path": "panel.py"
+        }
+      ]
+    },
+    {
+      "id": "12-live-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "12-cost-clean",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "12-cost-split",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "12-cost-overlap",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    },
+    {
+      "id": "12-cost-handoff",
+      "positive": true,
+      "blocked_candidates": 0,
+      "handoff_issues": []
+    }
+  ]
+}

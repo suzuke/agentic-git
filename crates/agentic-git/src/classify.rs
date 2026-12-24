@@ -42,7 +42,7 @@ pub(crate) enum Action {
 // source, so there is nothing left to drift. Call sites use it directly.
 pub(crate) use agentic_git_core::protected_refs::is_protected_ref;
 
-/// #1463 (A): is the current working directory a git repo whose object store is
+/// #1463/#3498: is the effective git target a repo whose object store is
 /// SEPARATE from the bound worktree's (a foreign / scratch repo, e.g. a test
 /// incubator)? When true a mutating command was aimed at THAT repo, not the
 /// worktree — passing it through avoids hijacking it into the worktree (the
@@ -51,9 +51,11 @@ pub(crate) use agentic_git_core::protected_refs::is_protected_ref;
 /// protection). SAFETY: canonical and EVERY sibling worktree resolve to
 /// canonical's commondir, so a `true` here can ONLY mean a genuinely-separate
 /// store the agent cannot use to reach canonical / shared refs / a sibling.
-pub(crate) fn cwd_is_foreign_repo(binding: &Binding) -> bool {
+/// Leading `-C` routing passes its resolved effective directory here so an
+/// explicit target is not mistaken for the bound process cwd.
+pub(crate) fn target_is_foreign_repo(binding: &Binding, target: &Path) -> bool {
     // GIT_DIR / GIT_COMMON_DIR / GIT_WORK_TREE retarget git independently of the
-    // cwd `.git` discovery this check relies on → fail-closed.
+    // target's `.git` discovery this check relies on → fail-closed.
     if env::var_os("GIT_DIR").is_some()
         || env::var_os("GIT_COMMON_DIR").is_some()
         || env::var_os("GIT_WORK_TREE").is_some()
@@ -64,11 +66,19 @@ pub(crate) fn cwd_is_foreign_repo(binding: &Binding) -> bool {
         Some(ref w) => w,
         None => return false,
     };
-    let cwd = match env::current_dir() {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    paths_are_foreign(&cwd, Path::new(wt))
+    paths_are_foreign(target, Path::new(wt))
+}
+
+/// #3142: a bound agent's read-only git command must stay in a cwd that is not
+/// inside any repository. `paths_are_foreign` intentionally fails closed when
+/// the cwd has no commondir; that is correct for foreign-repo mutation policy,
+/// but a read-only `rev-parse`/`status` would otherwise be redirected into the
+/// bound worktree and report a false repository. The caller uses this only for
+/// the bare cwd path; leading `-C` target policy remains unchanged.
+pub(crate) fn cwd_is_nonrepo() -> bool {
+    env::current_dir()
+        .map(|cwd| find_git_dir(&cwd).is_none())
+        .unwrap_or(false)
 }
 
 /// #2234 (C): pure decision — is `cwd` the agent's stale WORKSPACE clone rather
@@ -311,11 +321,30 @@ pub(crate) fn active_bypass_layer() -> &'static str {
     }
 }
 
-/// #1463 (A) + #2027: convert a bound-agent `ChdirPass` into `Passthrough` when
-/// cwd is a foreign repo AND the command is a local mutating one (#1463) or a
-/// ref-naming `branch`/`tag` (#2027). Pure so the matrix is unit-testable;
-/// everything else (push/checkout ChdirPass, Deny, already-Passthrough) is
-/// returned unchanged.
+/// #1463 (A) + #2027 + sparse-pollution fix: convert a bound-agent `ChdirPass`
+/// into `Passthrough` when cwd is a foreign repo AND the command is a local
+/// mutating one (#1463), a ref-naming `branch`/`tag` (#2027), or
+/// `sparse-checkout`. Pure so the matrix is unit-testable; everything else
+/// (push/checkout ChdirPass, Deny, already-Passthrough) is returned unchanged.
+///
+/// `sparse-checkout` rationale: it falls to classify's `_` default arm
+/// (bound → ChdirPass) yet mutates per-repo state on disk. In a FOREIGN repo
+/// it must run against THAT repo — otherwise a third-party tool's
+/// cwd-targeted invocation (Claude Code's plugin marketplace sync,
+/// `git sparse-checkout set plugins/<x>` with cwd = the marketplace clone) is
+/// redirected into the caller's bound worktree, writes `core.sparseCheckout`
+/// plus cone patterns into `config.worktree`, and silently EMPTIES the
+/// agent's working tree while `git status` keeps reporting clean (four fleet
+/// incidents, pattern `plugins/grafana-mcp`). Deliberately NOT added to
+/// `is_mutating_local`: that list also gates `strip_target_overrides`, and
+/// stripping `-C` from `git -C <dir> sparse-checkout` would break legit
+/// helpers (see the #1463 (B) rationale). The flip side (#2950 primary
+/// review): because the `-C` survives, `sparse-checkout` must also stay OUT
+/// of `KNOWN_SUBCOMMANDS` — behind a leading `-C` the cwd-based foreign guard
+/// here never fires, and the surviving `-C` would carry the write to any
+/// non-foreign target, canonical included. Only the bare (cwd-targeted) form
+/// is a policy path. Inline single-token check per the #2950 KISS review —
+/// no new predicate abstraction.
 pub(crate) fn apply_foreign_repo_passthrough(
     action: Action,
     subcmd: &str,
@@ -334,10 +363,48 @@ pub(crate) fn apply_foreign_repo_passthrough(
             action
         };
     }
-    if is_mutating_local(subcmd) || branch_tag_names_ref(subcmd, args) {
+    if is_mutating_local(subcmd)
+        || branch_tag_names_ref(subcmd, args)
+        || subcmd == "sparse-checkout"
+    {
         return Action::Passthrough;
     }
     action
+}
+
+/// #3142: convert only the bound read-only commands to passthrough when the
+/// caller cwd is not inside a repository. Mutating commands retain their
+/// existing bound-worktree policy; leading `-C` routing is handled separately.
+pub(crate) fn apply_nonrepo_read_passthrough(
+    action: Action,
+    subcmd: &str,
+    cwd_nonrepo: bool,
+) -> Action {
+    if cwd_nonrepo
+        && matches!(action, Action::ChdirPass(_))
+        && matches!(
+            subcmd,
+            "status"
+                | "log"
+                | "diff"
+                | "show"
+                | "blame"
+                | "ls-files"
+                | "ls-tree"
+                | "rev-parse"
+                | "fetch"
+                | "remote"
+                | "branch"
+                | "tag"
+                | "describe"
+                | "shortlog"
+                | "reflog"
+        )
+    {
+        Action::Passthrough
+    } else {
+        action
+    }
 }
 
 /// #1463: index of the real subcommand in `args` — the first non-option token,
@@ -637,8 +704,16 @@ pub(crate) fn classify(
                             ),
                         };
                     }
+                    // #3479: the shim cannot tell a tracked-file pathspec from a
+                    // branch name without repo queries, so the deny stays — but
+                    // the message steers a same-branch file restore to the two
+                    // shapes that already pass (`restore` arm; is_pathspec_restore
+                    // above). Message-only; the permission surface is unchanged.
                     return Action::Deny(format!(
-                        "cross-branch — assigned to '{assigned}', cannot switch to '{target_branch}'"
+                        "cross-branch — assigned to '{assigned}', cannot switch to '{target_branch}'. \
+                         If '{target_branch}' is a file you meant to restore on the current branch, \
+                         use `git restore {target_branch}` or `git checkout -- {target_branch}` — \
+                         both pass; a bare `git checkout <path>` reads as a branch switch."
                     ));
                 }
             }
@@ -750,6 +825,12 @@ pub(crate) fn classify(
 // Groups (in `classify` order): read-only (status..reflog); config/help/passthrough
 // (config..clone); push; mutating (commit..apply); checkout/switch/worktree;
 // flag-discriminated (restore/update-ref/symbolic-ref).
+// `sparse-checkout` is DELIBERATELY absent (#2950 primary review): it is
+// outside `is_mutating_local`, so recognizing it here would let the caller's
+// `-C` survive `strip_target_overrides` on a bound `ChdirPass` and redirect
+// the write to any non-foreign target — including the canonical source repo.
+// The `-C` form therefore fails closed; the foreign-cwd incident shape is
+// handled by `apply_foreign_repo_passthrough` on the bare form.
 pub(crate) const KNOWN_SUBCOMMANDS: &[&str] = &[
     "status",
     "log",

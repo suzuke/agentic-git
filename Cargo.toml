@@ -1,14 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crates/agentic-git-core", "crates/agentic-git"]
+members = ["crates/agentic-git-core", "crates/agentic-git", "crates/agentic-audit-append"]
 
 [workspace.package]
 # agentic-git-core is the stable contract crate — it stays on its own version
 # and only bumps when its API changes. The shim (crates/agentic-git) sets its
 # own `version` explicitly, so the two can move independently.
-# 0.2.0 (embedder P1a): new public API (VerifyError, ensure_key, sign_binding,
-# typed verify) + a breaking `verify` bool→Result change = a 0.x minor bump.
-version = "0.2.0"
+# 0.2.1 adds the public binding contract used by the shim and AgEnD-Terminal.
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"

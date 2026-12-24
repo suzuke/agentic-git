@@ -387,14 +387,38 @@ fn ref_exists(git: &str, dir: &Path, refname: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Allocate the first free `<seq>` in the `(who, <utc-ts>)` bucket. A seq is
+/// taken by ANY op slug there, not just by `op_slug`: `resolve_restore_target`
+/// orders on `(<utc-ts>, <seq>)`, so two ops that share a seq in one bucket tie
+/// and the winner falls out of `for-each-ref` order instead of creation order.
+/// One listing of the bucket answers every seq; an unreadable listing yields an
+/// empty set, degrading to the previous first-free-for-this-slug behaviour.
+///
+/// List-then-`update-ref`, with no global lock: two allocations that genuinely
+/// overlap in time can both see the same seq free and both take it, whatever
+/// `who` they run as. That is unchanged from the probe-then-write it replaces,
+/// and serialising allocation is deliberately out of scope here.
 fn unique_ref_name(git: &str, dir: &Path, who: &str, utc_ts: &str, op_slug: &str) -> Option<String> {
-    for seq in 0..1000u64 {
-        let candidate = snapshot_ref_name(who, utc_ts, seq, op_slug);
-        if !ref_exists(git, dir, &candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+    let listed = git_bypass(git)
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "for-each-ref",
+            "--format=%(refname)",
+            &format!("{SNAPSHOT_REF_PREFIX}{who}/{utc_ts}-*"),
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let taken: HashSet<u64> = listed
+        .lines()
+        .map(|refname| snapshot_order_key(refname).1)
+        .collect();
+    (0..1000u64)
+        .find(|seq| !taken.contains(seq))
+        .map(|seq| snapshot_ref_name(who, utc_ts, seq, op_slug))
 }
 
 /// Parse `who`/`op` back out of a snapshot ref's own name (authoritative —
@@ -411,19 +435,29 @@ fn parse_snapshot_ref(refname: &str) -> Option<(String, String)> {
     Some((who.to_string(), op.to_string()))
 }
 
-/// The `<seq>` field of a snapshot ref (the monotonic same-second
-/// disambiguator), or 0 if the name isn't one of ours / is malformed. Used
-/// only as a tiebreak when ordering by the second-granular committer date.
-fn snapshot_seq(refname: &str) -> u64 {
+/// The `<utc-ts>` and `<seq>` fields of a snapshot ref, compared as a pair to
+/// break a same-second committer-date tie.
+///
+/// Contract for the ref names we create: `<utc-ts>` is a fixed-width
+/// `%Y%m%dT%H%M%SZ` UTC stamp, so comparing it as a string is chronological,
+/// and `<seq>` is allocated across the whole `(who, <utc-ts>)` bucket by
+/// `unique_ref_name`, whatever the op slug. For allocations that happen one
+/// after another, `(ts, seq)` is therefore creation order within a bucket, and
+/// orders exactly as `<seq>` alone did; across buckets `<seq>` alone is not,
+/// because it restarts at 0 in each new one. Allocations that genuinely overlap
+/// can still land on the same seq (`unique_ref_name` takes no lock), and such a
+/// pair ties here.
+fn snapshot_order_key(refname: &str) -> (&str, u64) {
     let Some(rest) = refname.strip_prefix(SNAPSHOT_REF_PREFIX) else {
-        return 0;
+        return ("", 0);
     };
     let Some((_who, tail)) = rest.split_once('/') else {
-        return 0;
+        return ("", 0);
     };
     let mut parts = tail.splitn(3, '-');
-    let _ts = parts.next();
-    parts.next().and_then(|s| s.parse().ok()).unwrap_or(0)
+    let ts = parts.next().unwrap_or("");
+    let seq = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    (ts, seq)
 }
 
 // ── Prune (lazy, no daemon) ──────────────────────────────────────────────
@@ -659,13 +693,17 @@ fn resolve_restore_target(git: &str, dir: &Path, opts: &RestoreOpts) -> Result<S
     // `iso-strict` timestamps sort lexicographically == chronologically, but
     // are only second-granular AND every snapshot's date is forced to `now`
     // (Δd) — so two ops in the same second tie. Break the tie by the ref's own
-    // `<seq>` (monotonic within a `<who>/<ts>` bucket), so "newest" is the
-    // genuinely-last snapshot, not whichever `for-each-ref` happened to list
-    // last. (Cross-`who` same-second ties are truly concurrent — best-effort.)
+    // `(<utc-ts>, <seq>)` creation order (see `snapshot_order_key`), so
+    // "newest" is the genuinely-last snapshot, not whichever `for-each-ref`
+    // happened to list last, for snapshots allocated one after another. The
+    // residual best-effort case is any pair whose allocations genuinely
+    // OVERLAPPED — regardless of `who`, since `unique_ref_name` lists then
+    // writes without a lock, so both can take the same seq. Those fall back to
+    // `for-each-ref` order; serialising allocation is out of scope here.
     rows.sort_by(|a, b| {
         b.when
             .cmp(&a.when)
-            .then_with(|| snapshot_seq(&b.refname).cmp(&snapshot_seq(&a.refname)))
+            .then_with(|| snapshot_order_key(&b.refname).cmp(&snapshot_order_key(&a.refname)))
     });
     match rows.len() {
         0 => Err(RestoreError::NoSnapshots),

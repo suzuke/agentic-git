@@ -2,8 +2,7 @@
 #
 # playground.sh — a hands-on GUARDED SESSION you drive yourself, to see each
 # agentic-git capability fire with your own commands. Unlike recovery-demo.sh
-# (a scripted pass/fail check), this drops you into a real guarded shell with a
-# cheat-sheet: you type, you watch the guardrail react, you build trust.
+# (a scripted pass/fail check), this drops you into a real guarded shell with one hint at a time. Type ag-help to explore all eight examples.
 #
 #   ./demo/playground.sh          # interactive (needs a TTY)
 #   ./demo/playground.sh --scripted   # non-interactive: run every scene + assert
@@ -12,15 +11,17 @@
 # Nothing here touches your real repos: it builds throwaway repos in a temp dir
 # (removed on exit) and never pushes to a real remote.
 
-set -u
-
-# A playground of the guard must not run with the guard bypassed.
-unset AGENTIC_GIT_BYPASS AGEND_GIT_BYPASS \
-      AGENTIC_GIT_BYPASS_AGENT AGEND_GIT_BYPASS_AGENT \
-      AGENTIC_GIT_BYPASS_UNTIL AGEND_GIT_BYPASS_UNTIL 2>/dev/null || true
+set -eu
+unset CDPATH ENV BASH_ENV PROMPT_COMMAND
 
 SCRIPTED=0
-[ "${1:-}" = "--scripted" ] && SCRIPTED=1
+case "${1:-}" in
+  --scripted) SCRIPTED=1 ;;
+  --interactive) [ -t 0 ] || { echo '請從互動終端機啟動手動練習。' >&2; exit 2; } ;;
+  '') ;;
+  *) echo 'Usage: playground.sh [--scripted | --interactive]' >&2; exit 2 ;;
+esac
+[ "$#" -le 1 ] || { echo 'Usage: playground.sh [--scripted | --interactive]' >&2; exit 2; }
 [ -t 0 ] || SCRIPTED=1   # no TTY (CI, pipe) → scripted, never hang on an interactive shell
 
 c() { printf '\033[%sm' "$1"; }  # color; c 0 resets
@@ -30,6 +31,9 @@ ok()   { printf '  %s✓ %s%s\n' "$(c '1;32')" "$*" "$(c 0)"; }
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${AGENTIC_GIT_BIN:-$here/target/release/agentic-git}"
+if [ -n "${AGENTIC_GIT_BIN:-}" ] && [ ! -x "$BIN" ]; then
+  fail "AGENTIC_GIT_BIN is not executable"
+fi
 if [ ! -x "$BIN" ]; then
   say "Building agentic-git (set AGENTIC_GIT_BIN to skip)"
   ( cd "$here" && cargo build --release -p agentic-git >/dev/null ) || fail "build failed"
@@ -42,9 +46,24 @@ resolve_real_git() { local d IFS=:; for d in $PATH; do case "$d" in *.agentic-gi
 REAL_GIT="$(resolve_real_git)" || fail "no real (non-shim) git on PATH"
 sanitized_path() { local d IFS=: out; out="$(dirname "$REAL_GIT")"; for d in $PATH; do case "$d" in *.agentic-git*|*.agend-terminal*) continue ;; esac; out="$out:$d"; done; printf '%s\n' "$out"; }
 
-# ── throwaway world: a project (with a LOCAL bare 'origin' so push scenes are
-#    real, never network) and a stand-in "your real checkout" ────────────────
-work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+# The fixture owns every config, index, remote and history file used here.
+# Never inherit a caller's checkout, auth helpers, hooks, or shell startup file.
+work="$(mktemp -d "${TMPDIR:-/tmp}/ag-playground.XXXXXXXX")" || fail "Cannot create a temporary directory"
+work="$(cd "$work" && pwd -P)" || fail "Cannot access the temporary directory"
+cleanup() {
+  if rm -rf -- "$work"; then
+    if [ "$SCRIPTED" = 0 ]; then printf '\n%s\n' '練習結束，暫存專案已清除。'; fi
+  else
+    printf 'Cleanup failed: %s\n' "$work" >&2
+    exit 1
+  fi
+}
+trap cleanup EXIT
+for var in $(compgen -e); do
+  case "$var" in GIT_*|AGEND_*|AGENTIC_GIT_*) unset "$var" ;; esac
+done
+export HOME="$work" TMPDIR="$work" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+       GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0 HISTFILE=/dev/null
 project="$work/project"; canonical="$work/canonical"; bare="$work/origin.git"; home="$work/agentic-home"
 export GIT_AUTHOR_NAME=you GIT_AUTHOR_EMAIL=you@example.com \
        GIT_COMMITTER_NAME=you GIT_COMMITTER_EMAIL=you@example.com
@@ -66,78 +85,30 @@ printf 'print("your real work")\n' > "$canonical/app.py"
 run_session() {  # run_session <shell-command>
   ( cd "$project" && \
     AGENTIC_GIT_HOME="$home" AGENTIC_GIT_REAL_GIT="$REAL_GIT" AGENTIC_GIT_BIN="$BIN" \
-    CANONICAL_CHECKOUT="$canonical" PLAYGROUND_HOME="$home" \
+    CANONICAL_CHECKOUT="$canonical" PLAYGROUND_HOME="$home" PLAYGROUND_RC="$here/demo/playground.bash" \
     PATH="$(sanitized_path)" \
-    "$BIN" run --agent playground --branch demo/playground -- sh -c "$1" )
+    "$BIN" run --no-summary --agent playground --branch demo/playground -- /bin/sh -c "$1" )
 }
 
-# ════════════════════════════════════════════════════════════════════════════
 if [ "$SCRIPTED" = 0 ]; then
-  # ── Interactive: print the cheat-sheet, then hand over a guarded shell ─────
-  export CHEATSHEET
-  CHEATSHEET="$(cat <<CHEAT
-$(c '1;35')╔═══ agentic-git playground — you are INSIDE a guarded session ═══╗$(c 0)
-  agent = playground   branch = demo/playground   (here, \`git\` IS the shim)
-  Type each command below, watch the guardrail react. Your real repos are
-  untouched. Type $(c '1;37')exit$(c 0) when you're done.
-
-$(c '1;36')① ISOLATION$(c 0) — you're on the agent's own branch, in its own worktree
-   try:    git rev-parse --abbrev-ref HEAD
-   expect: demo/playground   (not your project's main)
-
-$(c '1;36')② CROSS-BRANCH DENY$(c 0) — the agent can't trample another branch
-   try:    git checkout main
-   expect: agentic-git: ERROR ... cross-branch ... cannot switch to 'main'
-   verify: git rev-parse --abbrev-ref HEAD   (still demo/playground)
-
-$(c '1;36')③ WORKTREE DENY$(c 0) — worktree lifecycle belongs to the orchestrator
-   try:    git worktree add /tmp/pg -b whatever
-   expect: agentic-git: ERROR ... worktree lifecycle is session-managed
-
-$(c '1;36')④ PROVENANCE$(c 0) — every commit is stamped with who made it
-   try:    echo hi >> solver.py && git commit -am wip && git log -1 --format=%B
-   expect: ... Agentic-Agent: playground / Agentic-Branch: demo/playground
-
-$(c '1;36')⑤ PUSH GUARD$(c 0) — all-refs pushes and secret leaks are blocked
-   try:    git push --mirror origin
-   expect: ERROR ... \`--mirror\` pushes ALL local refs ...
-   try:    echo KEY > fleet.yaml && git add fleet.yaml && git commit -m oops && git push origin HEAD
-   expect: ERROR ... push range contains a trust-root file: \`fleet.yaml\` ...
-
-$(c '1;36')⑥ RECOVERY$(c 0) — an agent erased uncommitted work? one command brings it back
-   try:    echo KEEPME >> solver.py && git reset --hard      # looks gone:
-   verify: tail -1 solver.py     (KEEPME is gone)
-   try:    \$AGENTIC_GIT_BIN snapshots restore --repo "\$PWD"
-   verify: tail -1 solver.py     (KEEPME is back — recovered, unstaged)
-
-$(c '1;36')⑦ CONTAINMENT (optional)$(c 0) — even in YOUR real checkout the agent can't move HEAD
-   try:    (cd "\$CANONICAL_CHECKOUT" && git checkout HEAD~1)
-   expect: ERROR ... cross-branch ...   (your checkout's HEAD stays put)
-
-$(c '1;36')⑧ AUDITED BYPASS (optional, advanced)$(c 0) — you can override a guard, on the record
-   try:    AGENTIC_GIT_BYPASS=1 git push --mirror origin     (the op ⑤ just blocked)
-   expect: it SUCCEEDS — a deliberate override (pushes to the throwaway origin)
-   verify: grep bypass "\$PLAYGROUND_HOME/fleet_events.jsonl"   (your exact argv is recorded)
-
-$(c '1;35')Type exit to leave the guarded shell (the throwaway repos are then removed).$(c 0)
-CHEAT
-)"
-  say "Entering the guarded shell — git is the shim from here."
-  run_session 'printf "%s\n" "$CHEATSHEET"; exec "${SHELL:-/bin/sh}" -i'
-  say "You have left the guarded session."
-  printf '  audit log (bypass/snapshot events): %s\n' "$home/fleet_events.jsonl"
-  printf '  throwaway repos removed. Re-run any time.\n'
-  exit 0
+  export AGENTIC_GIT_LANG=zh-TW BASH_SILENCE_DEPRECATION_WARNING=1
+  mkdir -p "$home/bin"
+  ln -s "$BIN" "$home/bin/agentic-git"
+  [ -r "$here/demo/playground.bash" ] || fail "Missing playground.bash"
+  [ -r "$here/demo/playground-hint.py" ] || fail "Missing playground-hint.py"
+  command -v python3 >/dev/null || fail "手動引導需要 Python 3。"
+  run_session 'exec /bin/bash --noprofile --rcfile "$PLAYGROUND_RC" -i'
+  exit $?
 fi
 
 # ── Scripted: drive every scene and assert (CI-safe, no TTY needed) ──────────
-say "agentic-git playground — scripted mode ($($BIN version))"
+say "agentic-git playground — scripted mode ($("$BIN" version))"
 probe='
 set -u
 fail() { printf "SCENE-FAIL: %s\n" "$*"; exit 1; }
 git rev-parse --abbrev-ref HEAD | grep -qx demo/playground || fail "① not on agent branch"
 git checkout main 2>&1 | grep -q "cross-branch" || fail "② checkout not denied"
-git worktree add /tmp/pg-s -b y 2>&1 | grep -q "worktree lifecycle" || fail "③ worktree not denied"
+git worktree add "$PLAYGROUND_HOME/pg-s" -b y 2>&1 | grep -q "worktree lifecycle" || fail "③ worktree not denied"
 echo hi >> solver.py; git commit -qam wip; git log -1 --format=%B | grep -q "Agentic-Agent: playground" || fail "④ no trailer"
 git push --mirror origin 2>&1 | grep -q -- "--mirror" || fail "⑤a mirror not denied"
 echo KEY > fleet.yaml; git add fleet.yaml; git commit -qam oops
@@ -152,7 +123,7 @@ AGENTIC_GIT_BYPASS=1 git push --mirror origin >/dev/null 2>&1 || fail "⑧ bypas
 grep bypass "$AGENTIC_GIT_HOME/fleet_events.jsonl" 2>/dev/null | grep -q "\"push\"" || fail "⑧ bypass not audited"
 echo ALL-SCENES-OK
 '
-out="$(run_session "$probe" 2>&1)"
+out="$(run_session "$probe" 2>&1)" || { printf '%s\n' "$out" >&2; fail "playground session failed"; }
 echo "$out" | grep -q "ALL-SCENES-OK" || { echo "$out" | grep -E "SCENE-FAIL|ERROR" | head; fail "a scene did not behave as documented"; }
 ok "① isolation  ② cross-branch deny  ③ worktree deny  ④ provenance trailer"
 ok "⑤ push guard (mirror + trust-root leak)  ⑥ one-command recovery"

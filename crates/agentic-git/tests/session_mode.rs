@@ -101,6 +101,7 @@ fn run_cli(repo: &Path, home: &Path, args: &[&str]) -> std::process::Output {
         .env("AGENTIC_GIT_REAL_GIT", resolve_test_real_git())
         .env_remove("AGEND_HOME")
         .env_remove("AGENTIC_GIT_AGENT")
+        .env_remove("AGENTIC_GIT_OUTPUT")
         .env_remove("AGEND_INSTANCE_NAME")
         .env_remove("AGENTIC_GIT_SHIM_DEPTH")
         .env_remove("AGEND_GIT_SHIM_DEPTH")
@@ -189,7 +190,7 @@ fn test1_run_spawns_in_worktree_with_shim_routing() {
 }
 
 /// 2. `run … -- sh -c 'git checkout main'` → child sees the deny (exit 1,
-///    denied + guidance).
+///    denied + a safe next step). Full operator diagnostics are opt-in.
 #[test]
 fn test2_child_sees_deny_on_cross_branch_checkout() {
     let root = tempdir("t2");
@@ -207,6 +208,7 @@ fn test2_child_sees_deny_on_cross_branch_checkout() {
             "agent-t2",
             "--branch",
             "sess/t2",
+            "--no-summary",
             "--",
             "sh",
             "-c",
@@ -216,10 +218,37 @@ fn test2_child_sees_deny_on_cross_branch_checkout() {
     assert_eq!(out.status.code(), Some(1), "the deny must propagate as the child's exit code");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("denied"), "must contain the shim's deny wording: {stderr}");
+    assert!(out.stdout.is_empty());
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(
-        stderr.contains("bypass with one of") || stderr.contains("AGENTIC_GIT_BYPASS"),
-        "must include the guidance block: {stderr}"
+        stderr.contains("cross-branch") && stderr.contains("sess/t2"),
+        "{stderr}"
     );
+    assert!(
+        !stderr.contains("BYPASS") && !stderr.contains("bypass"),
+        "{stderr}"
+    );
+    // The explicit full view keeps the existing diagnostic contract.
+    let full = run_cli(
+        &repo,
+        &home,
+        &[
+            "run",
+            "--agent",
+            "agent-t2",
+            "--branch",
+            "sess/t2",
+            "--no-summary",
+            "--",
+            "sh",
+            "-c",
+            "AGENTIC_GIT_OUTPUT=full git checkout main",
+        ],
+    );
+    assert_eq!(full.status.code(), Some(1));
+    let detail = String::from_utf8_lossy(&full.stderr);
+    assert!(detail.contains("AGENTIC_GIT_BYPASS") && detail.contains("cross-branch"));
+    assert!(detail.contains("your assigned worktree"));
     cleanup(&root);
 }
 
@@ -681,6 +710,28 @@ fn delta4_matching_rerun_reuses_without_error() {
         "identical re-run must reuse cleanly: stderr={}",
         String::from_utf8_lossy(&out2.stderr)
     );
+    let nested = run_cli(
+        &repo,
+        &home,
+        &[
+            "run",
+            "--agent",
+            "agent-reuse",
+            "--branch",
+            "sess/reuse/extra/nested",
+            "--",
+            "true",
+        ],
+    );
+    assert!(!nested.status.success());
+    let reason = String::from_utf8_lossy(&nested.stderr);
+    assert_eq!(reason.lines().count(), 1);
+    assert!(reason.contains("sess/reuse") && reason.contains("--agent"));
+    assert!(!reason.contains("remove") && !reason.contains("BYPASS"));
+    assert!(nested.stdout.is_empty());
+    assert!(!worktree_path(&home, "agent-reuse", "sess/reuse")
+        .join("extra")
+        .exists());
     cleanup(&root);
 }
 

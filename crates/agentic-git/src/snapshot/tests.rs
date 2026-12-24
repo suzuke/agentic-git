@@ -15,6 +15,9 @@ fn reset_only_destructive_with_hard_merge_keep() {
     assert_eq!(destructive_op_slug(&s(&["reset", "--hard"])), Some("reset"));
     assert_eq!(destructive_op_slug(&s(&["reset", "--merge"])), Some("reset"));
     assert_eq!(destructive_op_slug(&s(&["reset", "--keep"])), Some("reset"));
+    assert_eq!(destructive_op_slug(&s(&["reset", "--ha"])), Some("reset"));
+    assert_eq!(destructive_op_slug(&s(&["reset", "--mer"])), Some("reset"));
+    assert_eq!(destructive_op_slug(&s(&["reset", "--", "--hard"])), None);
     assert_eq!(
         destructive_op_slug(&s(&["reset", "--hard", "HEAD~1"])),
         Some("reset")
@@ -22,10 +25,10 @@ fn reset_only_destructive_with_hard_merge_keep() {
 }
 
 #[test]
-fn clean_only_destructive_with_force_combos() {
-    assert_eq!(destructive_op_slug(&s(&["clean"])), None);
+fn clean_can_delete_without_force_when_configured_or_interactive() {
+    assert_eq!(destructive_op_slug(&s(&["clean"])), Some("clean"));
     assert_eq!(destructive_op_slug(&s(&["clean", "-n"])), None);
-    assert_eq!(destructive_op_slug(&s(&["clean", "-d"])), None);
+    assert_eq!(destructive_op_slug(&s(&["clean", "-d"])), Some("clean"));
     assert_eq!(destructive_op_slug(&s(&["clean", "-f"])), Some("clean"));
     assert_eq!(destructive_op_slug(&s(&["clean", "-fd"])), Some("clean"));
     assert_eq!(destructive_op_slug(&s(&["clean", "-fdx"])), Some("clean"));
@@ -77,6 +80,23 @@ fn checkout_only_destructive_for_pathspec_or_force() {
 
 #[test]
 fn restore_destructive_unless_staged_only() {
+    for args in [
+        &["restore", "--", "-S"][..],
+        &["restore", "--", "--staged"],
+        &["restore", "--staged", "-qW", "--", "file"],
+        &["restore", "--staged", "--work", "--", "file"],
+        &["restore", "-SW", "file"],
+        &["restore", "--staged", "--no-staged", "--", "file"],
+        &["restore", "-sSHA", "file"],
+        &["restore", "--pathspec-from-file", "-S"],
+        &["restore", "--pathspec-fr", "--staged"],
+    ] {
+        assert_eq!(destructive_op_slug(&s(args)), Some("restore"), "{args:?}");
+    }
+    assert_eq!(
+        destructive_op_slug(&s(&["restore", "-qS", "--", "-W"])),
+        None
+    );
     assert_eq!(
         destructive_op_slug(&s(&["restore", "file.txt"])),
         Some("restore")
@@ -120,6 +140,8 @@ fn checkout_destructive_matrix_covers_pathspec_restore() {
         vec!["checkout", "--theirs", "f.txt"],           // conflict side restore
         vec!["checkout", "--pathspec-from-file=ps"],     // review-2 repro: NO positional
         vec!["checkout", "--pathspec-from-file", "ps"],  // space-separated form
+        vec!["checkout", "--pathspec-from-file", "-b"],
+        vec!["checkout", "-b", "new", "-qf"],
         vec!["checkout", "main"],                        // ambiguous 1-arg → bias to snapshot
     ] {
         assert_eq!(
@@ -149,6 +171,11 @@ fn checkout_destructive_matrix_covers_pathspec_restore() {
 /// snapshotted (cross-branch is denied upstream; a clean move loses nothing).
 #[test]
 fn switch_force_discard_forms_are_destructive() {
+    assert_eq!(
+        destructive_op_slug(&s(&["switch", "-qf", "feat/x"])),
+        Some("switch")
+    );
+    assert_eq!(destructive_op_slug(&s(&["switch", "-q", "feat/x"])), None);
     assert_eq!(destructive_op_slug(&s(&["switch", "feat/x"])), None);
     assert_eq!(destructive_op_slug(&s(&["switch", "-c", "feat/x"])), None);
     assert_eq!(
@@ -486,9 +513,9 @@ fn prune_refs_removes_only_expired_and_never_the_excluded_ref() {
     let thirty_days_ago = format!("@{} +0000", now_secs - 30 * 24 * 60 * 60);
     let now_ident = format!("@{now_secs} +0000");
 
-    let old_ref = format!("{SNAPSHOT_REF_PREFIX}me/old-0-reset");
-    let fresh_ref = format!("{SNAPSHOT_REF_PREFIX}me/fresh-0-reset");
-    let just_created_ref = format!("{SNAPSHOT_REF_PREFIX}me/justcreated-0-reset");
+    let old_ref = format!("{SNAPSHOT_REF_PREFIX}me/20000101T000000Z-0-reset");
+    let fresh_ref = format!("{SNAPSHOT_REF_PREFIX}me/20000101T000000Z-1-reset");
+    let just_created_ref = format!("{SNAPSHOT_REF_PREFIX}me/20000101T000000Z-2-reset");
     // 30 days ago — well past the 7-day default TTL.
     make_ref_at(&old_ref, &thirty_days_ago);
     // Fresh — well within TTL.
@@ -609,4 +636,84 @@ fn unique_ref_name_allocates_seq_across_op_slugs_in_one_bucket() {
          restore order"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parallel_first_snapshots_keep_every_ref_and_share_one_worktree_id() {
+    let git = resolve_real_git();
+    let dir = tempdir("parallel");
+    init_repo(&git, &dir, true);
+    std::fs::write(dir.join("README.md"), "pending").unwrap();
+    let barrier = std::sync::Barrier::new(8);
+    let names = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    create_snapshot(&git, &dir, "same-agent", "reset").unwrap()
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .map(|j| j.join().unwrap())
+            .collect::<HashSet<_>>()
+    });
+    assert_eq!(names.len(), 8);
+    let id = worktree_id(&git, &dir, false).unwrap().unwrap();
+    let rows = list_snapshots(&git, &dir).unwrap();
+    assert_eq!(rows.len(), 8);
+    assert!(rows
+        .iter()
+        .all(|r| r.origin == id && names.contains(&r.refname)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn large_index_snapshot_matches_fresh_content_and_leaves_staging_intact() {
+    let git = resolve_real_git();
+    let dir = tempdir("large-seed");
+    init_repo(&git, &dir, true);
+    let run = |args: &[&str]| {
+        let out = git_real(&git, args, &dir);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let index = dir.join(".git/index");
+    let tmp = dir.join(".git/probe");
+    // Exercise the threshold without creating thousands of files on disk.
+    for i in 0..780 {
+        let name = format!("f-{i}-{}", "p".repeat(130));
+        std::fs::write(dir.join(name), "data").unwrap();
+    }
+    std::fs::write(dir.join("gone"), "delete me").unwrap();
+    std::fs::write(dir.join("README.md"), "staged").unwrap();
+    run(&["add", "-A"]);
+    let before = std::fs::read(&index).unwrap();
+    seed_index(&git, &dir, &index, &tmp).unwrap();
+    assert_eq!(std::fs::read(&tmp).unwrap(), before);
+    std::fs::remove_file(&tmp).unwrap();
+    std::fs::remove_file(dir.join("gone")).unwrap();
+    std::fs::write(dir.join("README.md"), "actual").unwrap();
+    std::fs::write(dir.join("new.txt"), "notes").unwrap();
+    std::fs::write(dir.join(".agend-managed"), "reserved").unwrap();
+    let reference = create_snapshot(&git, &dir, "alpha", "reset").unwrap();
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    assert_eq!(run(&["show", &format!("{reference}:README.md")]), b"actual");
+    assert_eq!(run(&["show", &format!("{reference}:new.txt")]), b"notes");
+    assert!(run(&["ls-tree", &reference, "--", "gone", ".agend-managed"]).is_empty());
+
+    // A fresh index must be used if stat checks could skip a modified entry.
+    run(&["update-index", "--assume-unchanged", "README.md"]);
+    seed_index(&git, &dir, &index, &tmp).unwrap();
+    assert!(!tmp.exists());
+    let fresh = create_snapshot(&git, &dir, "alpha", "reset").unwrap();
+    assert_eq!(
+        run(&["rev-parse", &format!("{reference}^{{tree}}")]),
+        run(&["rev-parse", &format!("{fresh}^{{tree}}")])
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

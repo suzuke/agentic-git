@@ -7,19 +7,35 @@
 //! immunity) + Δe (content-level semantics) — where later review rounds
 //! superseded earlier ones, only the final spelling is implemented here.
 //!
-//! Positioning (hard constraint, carried from the issue): this is a safety
-//! net, not a gate. Snapshot **creation** fails open (never blocks the git
-//! op it's protecting against); the push **guard** stays fail-closed
-//! (prevention, mirrors the existing trust-root/protected-ref denylists).
+//! Standalone run sessions default to strict snapshots. Explicit mode 1
+//! preserves the original best-effort policy for existing embedders.
 
+pub(crate) mod access;
+pub(crate) mod clean;
+mod destination;
+pub(crate) mod doctor;
+pub(crate) mod drafts;
+mod identity;
+mod index;
+pub(crate) mod inventory;
+mod preview;
+mod prune;
+mod receipt;
+pub(crate) mod review;
+pub(crate) mod save;
+mod scratch;
+mod stat;
+use identity::{git_path, worktree_id};
+pub(crate) use preview::Preview;
+pub(crate) use prune::prune_refs;
+pub(crate) use scratch::in_checkout;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{
-    env_compat, resolve_real_git, subcommand_index, submodule_op_is_write,
-    write_git_event_typed,
+    env_compat, resolve_real_git, subcommand_index, submodule_op_is_write, write_git_event_typed,
 };
 
 /// Amortized + manual prune default TTL (Δd: committer-date based).
@@ -32,7 +48,8 @@ fn git_bypass(git: &str) -> Command {
     // Mirrors the existing pattern (`cleanup_init_pile_pre_push` et al.): all
     // child git calls use the resolved real git + BOTH bypass env twins so
     // they never re-enter this shim.
-    cmd.env("AGENTIC_GIT_BYPASS", "1").env("AGEND_GIT_BYPASS", "1");
+    cmd.env("AGENTIC_GIT_BYPASS", "1")
+        .env("AGEND_GIT_BYPASS", "1");
     cmd
 }
 
@@ -59,10 +76,10 @@ pub(crate) fn destructive_op_slug(args: &[String]) -> Option<&'static str> {
         "am" => Some("am"),
         // Working-tree discard forms.
         "reset" if reset_is_destructive(rest) => Some("reset"),
-        "clean" if clean_is_forced(rest) => Some("clean"),
+        "clean" if !clean::Clean::parse(rest).dry_run => Some("clean"),
         "stash" if stash_is_destructive(rest) => Some("stash"),
         "checkout" if checkout_is_destructive(rest) => Some("checkout"),
-        "restore" if restore_touches_worktree(rest) => Some("restore"),
+        "restore" if crate::restore_targets(rest).worktree => Some("restore"),
         "switch" if switch_is_destructive(rest) => Some("switch"),
         "submodule" if submodule_op_is_write(rest) => Some("submodule"),
         _ => None,
@@ -70,21 +87,21 @@ pub(crate) fn destructive_op_slug(args: &[String]) -> Option<&'static str> {
 }
 
 fn reset_is_destructive(rest: &[String]) -> bool {
-    rest.iter()
-        .any(|a| matches!(a.as_str(), "--hard" | "--merge" | "--keep"))
-}
-
-/// `clean` with `-f` in any combination (`-fd`, `-fdx`, …) or `--force`.
-fn clean_is_forced(rest: &[String]) -> bool {
-    rest.iter().any(|a| {
-        a == "--force" || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains('f'))
+    rest.iter().take_while(|a| *a != "--").any(|a| {
+        a.len() > 2
+            && ["--hard", "--merge", "--keep"]
+                .iter()
+                .any(|name| name.starts_with(a))
     })
 }
 
 /// `stash drop|clear` — the destructive stash forms (drops working-tree-
 /// recoverable state); `push`/`pop`/`list`/`show`/apply are not.
 fn stash_is_destructive(rest: &[String]) -> bool {
-    matches!(rest.first().map(String::as_str), Some("drop") | Some("clear"))
+    matches!(
+        rest.first().map(String::as_str),
+        Some("drop") | Some("clear")
+    )
 }
 
 /// `checkout` has a large worktree-overwriting surface (`-- <paths>`, `-f`,
@@ -104,25 +121,10 @@ fn checkout_is_destructive(rest: &[String]) -> bool {
     if rest.is_empty() {
         return false;
     }
-    if rest.iter().any(|a| a == "--" || a == "-f" || a == "--force") {
-        return true;
-    }
-    // Pure branch creation does not discard worktree content (a dirty tree is
-    // carried onto the new branch). Everything else that reaches the hook
-    // touches the worktree — snapshot it.
-    let branch_create = rest
-        .iter()
-        .any(|a| a == "-b" || a == "-B" || a == "--orphan");
-    !branch_create
-}
-
-/// `restore` overwrites the WORKING TREE unless it is a pure `--staged`
-/// (index-only) form. `--staged --worktree` together still touch the
-/// worktree, so only a `--staged` WITHOUT `--worktree` is exempt.
-fn restore_touches_worktree(rest: &[String]) -> bool {
-    let staged = rest.iter().any(|a| a == "--staged" || a == "-S");
-    let worktree = rest.iter().any(|a| a == "--worktree" || a == "-W");
-    !staged || worktree
+    // Only exempt a simple creation. "-b" can itself be a pathspec file
+    // supplied as a value, and combined force flags can discard work.
+    !matches!(rest, [flag, name]
+        if matches!(flag.as_str(), "-b" | "-B" | "--orphan") && !name.starts_with('-'))
 }
 
 /// `switch -f`/`--force`/`--discard-changes` discards uncommitted worktree
@@ -135,28 +137,71 @@ fn restore_touches_worktree(rest: &[String]) -> bool {
 /// said "checkout/restore" but switch's discard form is the same worktree
 /// hazard.)
 fn switch_is_destructive(rest: &[String]) -> bool {
-    rest.iter()
-        .any(|a| matches!(a.as_str(), "-f" | "--force" | "--discard-changes"))
+    rest.iter().take_while(|arg| *arg != "--").any(|arg| {
+        (arg.len() > 2 && ("--force".starts_with(arg) || "--discard-changes".starts_with(arg)))
+            || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('f'))
+    })
 }
 
 // ── Activation (Δc) ─────────────────────────────────────────────────────
 
-/// Δc: default OFF in raw shim mode; `run` (cli.rs) injects `=1` into its
+/// Δc: default OFF in raw shim mode; `run` (cli.rs) injects `strict` into its
 /// child's env unless the user already set either env name, so `=0|off`
 /// still force-disables inside a run session. Legacy twin
 /// `AGEND_GIT_SNAPSHOTS` resolved automatically via `env_compat`.
 fn snapshots_enabled() -> bool {
     env_compat("AGENTIC_GIT_SNAPSHOTS")
-        .map(|v| v.trim() == "1")
+        .map(|v| matches!(v.trim(), "1" | "strict"))
         .unwrap_or(false)
 }
 
-// ── Snapshot creation (fail-open) ───────────────────────────────────────
-
-/// Entry point invoked from the shim dispatch BEFORE a destructive op
-/// executes. Fails open + loud on any internal error — this must NEVER
-/// block the op it is protecting against.
+/// Invoked before dispatch. A strict session must stop before exec on error.
 pub(crate) fn maybe_snapshot(args: &[String], target_dir: &Path, home: &str, agent: &str) {
+    // Keep documented checkout of a local snapshot working. Only accept a
+    // fully qualified ref whose origin matches this worktree.
+    if let Some(i) = subcommand_index(args) {
+        let sub = &args[i];
+        let rest = &args[i + 1..];
+        let unverified = |source: &str| {
+            if source.starts_with("agentic-git/snapshots/") {
+                return true; // ambiguous short ref
+            }
+            source.starts_with(SNAPSHOT_REF_PREFIX)
+                && resolve_restore_target(
+                    &resolve_real_git(),
+                    target_dir,
+                    &RestoreOpts {
+                        target_ref: Some(source),
+                        agent,
+                        preview: Some(Preview::Text),
+                        ..RestoreOpts::default()
+                    },
+                )
+                .is_err()
+        };
+        let refused = match sub.as_str() {
+            // The same parser also decides which files to protect. In
+            // particular, `-WqsREF` and `-s REF` name the same source.
+            "restore" => crate::restore_targets(rest)
+                .sources
+                .into_iter()
+                .any(unverified),
+            "checkout" | "reset" | "switch" | "read-tree" => {
+                rest.iter().take_while(|arg| *arg != "--").any(|arg| {
+                    unverified(arg) || arg.split_once('=').is_some_and(|(_, v)| unverified(v))
+                })
+            }
+            _ => false,
+        };
+        if refused {
+            let reason = "use agentic-git snapshots restore to verify the source worktree";
+            if !home.is_empty() {
+                write_git_event_typed(home, agent, sub, "deny", None, Some(reason));
+            }
+            eprintln!("agentic-git: refusing unverified snapshot ref in git {sub}: {reason}");
+            std::process::exit(1);
+        }
+    }
     // Cheap check FIRST — a non-destructive op costs nothing beyond a pure
     // argv scan (perf note in the issue).
     let Some(op_slug) = destructive_op_slug(args) else {
@@ -166,17 +211,32 @@ pub(crate) fn maybe_snapshot(args: &[String], target_dir: &Path, home: &str, age
         return;
     }
     let git = resolve_real_git();
-    if is_clean(&git, target_dir) {
-        // Skip-when-clean fast path: nothing uncommitted to lose.
-        return;
-    }
-    match create_snapshot(&git, target_dir, agent, op_slug) {
+    let strict = env_compat("AGENTIC_GIT_SNAPSHOTS").is_ok_and(|v| v.trim() == "strict");
+    let needed = if op_slug == "clean" {
+        clean::needs_snapshot(&git, target_dir, args, strict)
+    } else {
+        Ok(true)
+    };
+    let saved = match needed {
+        Err(reason) => Err(reason),
+        Ok(false) => return,
+        Ok(true) if is_clean(&git, target_dir) => return,
+        Ok(true) => create_snapshot(&git, target_dir, agent, op_slug),
+    };
+    match saved {
         Ok(refname) => {
             // Amortized prune (Δd): piggyback on this rare event, exclude
             // the ref just created.
             let _ = prune_refs(&git, target_dir, DEFAULT_TTL_SECS, Some(refname.as_str()));
         }
         Err(reason) => {
+            if strict {
+                if !home.is_empty() {
+                    write_git_event_typed(home, agent, op_slug, "deny", None, Some(&reason));
+                }
+                eprintln!("agentic-git: pre-op snapshot FAILED ({reason}); refusing {op_slug}");
+                std::process::exit(1);
+            }
             eprintln!(
                 "agentic-git: warning \u{2014} pre-op snapshot FAILED ({reason}); proceeding \
                  without a safety net"
@@ -196,7 +256,8 @@ fn is_clean(git: &str, dir: &Path) -> bool {
     let Ok(o) = git_bypass(git)
         .arg("-C")
         .arg(dir)
-        .args(["status", "--porcelain"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["status", "--porcelain", "--untracked-files=normal"])
         .output()
     else {
         return false;
@@ -209,9 +270,59 @@ fn is_clean(git: &str, dir: &Path) -> bool {
     // fresh session's tree look dirty, so skip-when-clean never fires and a
     // clean-tree destructive op still snapshots. Treat a tree whose ONLY
     // untracked entry is that marker as clean — any real change still snapshots.
-    String::from_utf8_lossy(&o.stdout)
+    let visible_clean = String::from_utf8_lossy(&o.stdout)
         .lines()
-        .all(|l| l.trim().is_empty() || l == "?? .agend-managed")
+        .all(|l| l.trim().is_empty() || l == "?? .agend-managed");
+    // A hidden local edit can survive status but be lost to reset --hard.
+    visible_clean && clean_index(git, dir).unwrap_or(false)
+}
+
+fn clean_index(git: &str, dir: &Path) -> Result<bool, String> {
+    let root = git_path(git, dir, "--show-toplevel")?;
+    stat::view(git, &root, |index, scan| {
+        if scan.special || !scan.needs_reset() {
+            return Ok(!scan.special);
+        }
+        let check = git_bypass(git)
+            .arg("-C")
+            .arg(&root)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_INDEX_FILE", index)
+            .args([
+                "-c",
+                "diff.autoRefreshIndex=true",
+                "diff",
+                "--quiet",
+                "--no-ext-diff",
+                "--",
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok(check.status.success())
+    })
+}
+
+fn is_management_path(path: &[u8]) -> bool {
+    path.split(|b| *b == b'/')
+        .next()
+        .is_some_and(|root| root.eq_ignore_ascii_case(b".agend-managed"))
+}
+
+fn index_entries(git: &str, dir: &Path) -> Result<Vec<u8>, String> {
+    let out = git_bypass(git)
+        .arg("-C")
+        .arg(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["ls-files", "--full-name", "-v", "-z", "--", ":/"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "read index entries: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(out.stdout)
 }
 
 fn who_for(agent: &str) -> &str {
@@ -222,6 +333,7 @@ fn who_for(agent: &str) -> &str {
     }
 }
 
+#[cfg(test)]
 fn nanos_now() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -242,31 +354,77 @@ fn now_ident_date() -> String {
     format!("@{secs} +0000")
 }
 
-fn create_snapshot(git: &str, dir: &Path, agent: &str, op_slug: &str) -> Result<String, String> {
-    let who = who_for(agent);
-    let tmp_index = std::env::temp_dir().join(format!(
-        "agentic-git-snapshot-index-{}-{}",
-        std::process::id(),
-        nanos_now()
-    ));
-    let result = create_snapshot_inner(git, dir, who, op_slug, &tmp_index);
-    let _ = std::fs::remove_file(&tmp_index);
-    result
+pub(crate) struct PublishedSnapshot {
+    pub(crate) refname: String,
+    pub(crate) oid: String,
+    paired: bool,
 }
 
-fn create_snapshot_inner(
+fn create_snapshot(git: &str, dir: &Path, agent: &str, op_slug: &str) -> Result<String, String> {
+    publish_snapshot(git, dir, agent, op_slug).map(|s| s.refname)
+}
+
+/// A fresh index would omit tracked paths that now match ignore rules.
+/// Seed our private index with the tracked files and stat cache, then run
+/// the same add -A. Only read the real index. Preserve its mtime so that
+/// Git still detects racy-clean entries. Never reuse sparse/assume-unchanged
+/// or unmerged entries, or carry the reserved marker over from the index.
+fn seed_index(git: &str, dir: &Path, path: &Path, tmp: &Path) -> Result<(), String> {
+    if !stat::copy_index(path, tmp)? {
+        return Ok(());
+    }
+    let root = git_path(git, dir, "--show-toplevel")?;
+    let scan = stat::Scan::read(git, &root, tmp, None)?;
+    if scan.special {
+        std::fs::remove_file(tmp).map_err(|e| e.to_string())?;
+        let ignored = git_bypass(git)
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "ls-files",
+                "--cached",
+                "--ignored",
+                "--exclude-standard",
+                "-z",
+                "--",
+                ":/",
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !ignored.status.success() || !ignored.stdout.is_empty() {
+            return Err(
+                "cannot safely capture tracked files with ignore rules and special index entries"
+                    .into(),
+            );
+        }
+    } else {
+        scan.reset(git, &root, tmp)?;
+    }
+    Ok(())
+}
+
+fn worktree_tree(
     git: &str,
     dir: &Path,
-    who: &str,
-    op_slug: &str,
+    private: &Path,
     tmp_index: &Path,
 ) -> Result<String, String> {
+    seed_index(git, dir, &private.join("index"), tmp_index)?;
     // 1. `add -A` into a private temp index — never touches the real index.
     let add = git_bypass(git)
         .arg("-C")
         .arg(dir)
         .env("GIT_INDEX_FILE", tmp_index)
-        .args(["add", "-A"])
+        .args([
+            "add",
+            "-A",
+            "--",
+            ":/",
+            // An exact literal exclusion can make Git reject the *excluded*
+            // marker if a user ignores it. A one-character class matches the
+            // same name without requesting an explicitly ignored path.
+            ":(top,exclude,glob).agend-manage[d]",
+        ])
         .output()
         .map_err(|e| format!("spawn `add -A`: {e}"))?;
     if !add.status.success() {
@@ -295,17 +453,83 @@ fn create_snapshot_inner(
         return Err("`write-tree` produced no tree SHA".to_string());
     }
 
+    Ok(tree)
+}
+
+fn publish_snapshot(
+    git: &str,
+    dir: &Path,
+    agent: &str,
+    op_slug: &str,
+) -> Result<PublishedSnapshot, String> {
+    publish_with_index(git, dir, agent, op_slug, false)
+}
+
+fn publish_with_index(
+    git: &str,
+    dir: &Path,
+    agent: &str,
+    op_slug: &str,
+    require_index: bool,
+) -> Result<PublishedSnapshot, String> {
+    let who = who_for(agent);
+    let private = git_path(git, dir, "--absolute-git-dir")?;
+    let id = identity::id_in(&private, true)?.ok_or("missing worktree identity")?;
+    // Drop the scratch directory before commit-tree or ref publication.
+    let capture = || {
+        scratch::with_index(&private, "snapshot-index", |index| {
+            worktree_tree(git, dir, &private, index)
+        })
+    };
+    let paired = require_index || std::env::var("AGENTIC_GIT_BACKUP_INDEX").as_deref() == Ok("1");
     // 3. Δb: omit `-p HEAD` when HEAD is unborn (parented form fatals on a
     //    first-commit repo — exactly when the net matters most).
-    let head_sha = git_bypass(git)
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--verify", "-q", "HEAD"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
+    let read_head = |args: &[&str]| {
+        let out = git_bypass(git)
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .map_err(|e| format!("read HEAD: {e}"))?;
+        match (out.status.code(), out.stdout.is_empty()) {
+            (Some(0), false) => Ok(Some(out.stdout)),
+            (Some(1), true) => Ok(None),
+            _ => Err("cannot verify HEAD before saving".to_string()),
+        }
+    };
+    let head_commit = || {
+        read_head(&["rev-parse", "--verify", "-q", "HEAD"])
+            .map(|raw| raw.map(|v| String::from_utf8_lossy(&v).trim().to_owned()))
+    };
+    let head_sha = head_commit()?;
+    // A branch change need not move the commit. Keep raw branch bytes so
+    // names that aren't UTF-8 remain distinct. No real index lock for reads.
+    let observe = || {
+        let branch = read_head(&["symbolic-ref", "-q", "HEAD"])?;
+        if head_sha.is_none() && branch.is_none() {
+            return Err("cannot identify HEAD before saving".to_owned());
+        }
+        Ok((branch, index::observe(&private)?))
+    };
+    let observed = matches!(op_slug, "save" | "checkpoint")
+        .then(observe)
+        .transpose()?;
+
+    // The two Git pipelines use distinct private indexes. Join both before
+    // publishing a ref, even if one fails. Never spawn for ordinary snapshots.
+    let (tree, backup) = if paired {
+        let head = head_sha.as_deref().ok_or("index backup requires HEAD")?;
+        std::thread::scope(|scope| -> Result<_, String> {
+            let worker = std::thread::Builder::new()
+                .spawn_scoped(scope, || index::backup(git, dir, &private, head, &id))
+                .map_err(|e| format!("start index backup: {e}"))?;
+            let tree = capture();
+            let staged = worker.join().map_err(|_| "index backup worker failed")??;
+            Ok((tree?, Some(staged)))
+        })?
+    } else {
+        (capture()?, None)
+    };
 
     // Δd: force author/committer date to NOW, overriding any ambient
     // GIT_AUTHOR_DATE/GIT_COMMITTER_DATE (our OWN test fixtures set such
@@ -336,7 +560,13 @@ fn create_snapshot_inner(
     if let Some(ref parent) = head_sha {
         commit_cmd.arg("-p").arg(parent);
     }
-    commit_cmd.args(["-m", &format!("{op_slug} snapshot")]);
+    if let Some(backup) = backup {
+        commit_cmd.arg("-p").arg(backup);
+    }
+    commit_cmd.args([
+        "-m",
+        &format!("{op_slug} snapshot\n\nAgentic-Worktree: {id}"),
+    ]);
     let commit_out = commit_cmd
         .output()
         .map_err(|e| format!("spawn `commit-tree`: {e}"))?;
@@ -346,28 +576,49 @@ fn create_snapshot_inner(
             String::from_utf8_lossy(&commit_out.stderr).trim()
         ));
     }
-    let commit_sha = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+    let commit_sha = String::from_utf8_lossy(&commit_out.stdout)
+        .trim()
+        .to_string();
     if commit_sha.is_empty() {
         return Err("`commit-tree` produced no commit SHA".to_string());
     }
 
     // 4. `update-ref` into a unique, ref-name-safe slot.
     let utc_ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let refname = unique_ref_name(git, dir, who, &utc_ts, op_slug)
-        .ok_or_else(|| "could not find a free snapshot ref slot".to_string())?;
-    let update = git_bypass(git)
-        .arg("-C")
-        .arg(dir)
-        .args(["update-ref", &refname, &commit_sha])
-        .output()
-        .map_err(|e| format!("spawn `update-ref`: {e}"))?;
-    if !update.status.success() {
-        return Err(format!(
-            "`update-ref` failed: {}",
-            String::from_utf8_lossy(&update.stderr).trim()
-        ));
+    // Compare-and-create. A concurrent writer can win after the listing.
+    for _ in 0..32 {
+        let refname =
+            unique_ref_name(git, dir, who, &utc_ts, op_slug).ok_or("no free snapshot ref slot")?;
+        if let Some(before) = &observed {
+            if head_commit()? != head_sha || &observe()? != before {
+                return Err(
+                    "HEAD or index changed during capture. Pause other writers and retry.".into(),
+                );
+            }
+        }
+        let update = git_bypass(git)
+            .arg("-C")
+            .arg(dir)
+            .args(["update-ref", "--no-deref", &refname, &commit_sha, ""])
+            .output()
+            .map_err(|e| format!("spawn update-ref: {e}"))?;
+        if update.status.success() {
+            // Keep the OID we actually published. A later ref lookup could
+            // see a concurrent update instead of this restore's backup.
+            return Ok(PublishedSnapshot {
+                refname,
+                oid: commit_sha,
+                paired,
+            });
+        }
+        if !ref_exists(git, dir, &refname) {
+            return Err(format!(
+                "update-ref failed: {}",
+                String::from_utf8_lossy(&update.stderr)
+            ));
+        }
     }
-    Ok(refname)
+    Err("snapshot ref allocation contention".into())
 }
 
 /// `<who>` is ref-name-safe by construction (agent name already
@@ -398,7 +649,13 @@ fn ref_exists(git: &str, dir: &Path, refname: &str) -> bool {
 /// overlap in time can both see the same seq free and both take it, whatever
 /// `who` they run as. That is unchanged from the probe-then-write it replaces,
 /// and serialising allocation is deliberately out of scope here.
-fn unique_ref_name(git: &str, dir: &Path, who: &str, utc_ts: &str, op_slug: &str) -> Option<String> {
+fn unique_ref_name(
+    git: &str,
+    dir: &Path,
+    who: &str,
+    utc_ts: &str,
+    op_slug: &str,
+) -> Option<String> {
     let listed = git_bypass(git)
         .arg("-C")
         .arg(dir)
@@ -460,70 +717,6 @@ fn snapshot_order_key(refname: &str) -> (&str, u64) {
     (ts, seq)
 }
 
-// ── Prune (lazy, no daemon) ──────────────────────────────────────────────
-
-/// Delete snapshot refs under `refs/agentic-git/` older than `ttl_secs`
-/// (committer-date based), excluding `exclude_ref` if given (Δd: belt and
-/// suspenders against the amortized pass pruning the ref it just created).
-/// Best-effort: any spawn/parse failure for the LISTING is a hard `Err`
-/// (nothing to prune, nothing lost); a single ref's delete failing is
-/// silently skipped (not reported as pruned) rather than aborting the pass.
-pub(crate) fn prune_refs(
-    git: &str,
-    dir: &Path,
-    ttl_secs: u64,
-    exclude_ref: Option<&str>,
-) -> Result<Vec<String>, String> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let out = git_bypass(git)
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "for-each-ref",
-            "--format=%(committerdate:unix) %(refname)",
-            "refs/agentic-git/",
-        ])
-        .output()
-        .map_err(|e| format!("spawn `for-each-ref`: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "`for-each-ref` failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    let mut pruned = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let mut it = line.splitn(2, ' ');
-        let (Some(ts_str), Some(refname)) = (it.next(), it.next()) else {
-            continue;
-        };
-        if exclude_ref == Some(refname) {
-            continue;
-        }
-        let Ok(ts) = ts_str.trim().parse::<i64>() else {
-            continue;
-        };
-        let age = now.saturating_sub(ts.max(0) as u64);
-        if age <= ttl_secs {
-            continue;
-        }
-        let deleted = git_bypass(git)
-            .arg("-C")
-            .arg(dir)
-            .args(["update-ref", "-d", refname])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if deleted {
-            pruned.push(refname.to_string());
-        }
-    }
-    Ok(pruned)
-}
-
 // ── CLI surface (list / prune) ──────────────────────────────────────────
 
 pub(crate) struct SnapshotRow {
@@ -532,16 +725,57 @@ pub(crate) struct SnapshotRow {
     pub(crate) op: String,
     pub(crate) who: String,
     pub(crate) subject: String,
+    pub(crate) oid: String,
+    pub(crate) parents: String,
+    pub(crate) origin: String,
 }
 
 pub(crate) fn list_snapshots(git: &str, dir: &Path) -> Result<Vec<SnapshotRow>, String> {
-    let out = git_bypass(git)
+    read_snapshots(git, dir, false)
+}
+
+// The short list and an unqualified restore must agree on membership and order.
+pub(crate) fn keep_current(
+    git: &str,
+    dir: &Path,
+    rows: &mut Vec<SnapshotRow>,
+) -> Result<(), String> {
+    let id = worktree_id(git, dir, false)?;
+    rows.retain(|row| id.as_ref() == Some(&row.origin));
+    rows.sort_by(|a, b| {
+        b.when
+            .cmp(&a.when)
+            .then_with(|| snapshot_order_key(&b.refname).cmp(&snapshot_order_key(&a.refname)))
+    });
+    Ok(())
+}
+
+// Pinned previews and restore must agree on the original objects.
+fn object_reader(git: &str, original: bool) -> Command {
+    let mut cmd = git_bypass(git);
+    if original {
+        cmd.env("GIT_NO_REPLACE_OBJECTS", "1");
+    }
+    cmd
+}
+
+fn read_snapshots(git: &str, dir: &Path, original: bool) -> Result<Vec<SnapshotRow>, String> {
+    snapshot_rows(git, dir, original, SNAPSHOT_REF_PREFIX)
+}
+
+fn snapshot_rows(
+    git: &str,
+    dir: &Path,
+    original: bool,
+    prefix: &str,
+) -> Result<Vec<SnapshotRow>, String> {
+    let out = object_reader(git, original)
         .arg("-C")
         .arg(dir)
         .args([
             "for-each-ref",
-            "--format=%(refname)%09%(committerdate:iso-strict)%09%(subject)",
-            SNAPSHOT_REF_PREFIX,
+            "--format=%(refname)%09%(committerdate:iso-strict)%09%(objectname)%09%(parent)%09%(trailers:key=Agentic-Worktree,valueonly,separator=%x2C)%09%(subject)",
+            prefix,
         ])
         .output()
         .map_err(|e| format!("spawn `for-each-ref`: {e}"))?;
@@ -553,9 +787,12 @@ pub(crate) fn list_snapshots(git: &str, dir: &Path) -> Result<Vec<SnapshotRow>, 
     }
     let mut rows = Vec::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let mut parts = line.splitn(3, '\t');
+        let mut parts = line.splitn(6, '\t');
         let refname = parts.next().unwrap_or_default().to_string();
         let when = parts.next().unwrap_or_default().to_string();
+        let oid = parts.next().unwrap_or_default().to_string();
+        let parents = parts.next().unwrap_or_default().to_string();
+        let origin = parts.next().unwrap_or_default().to_string();
         let subject = parts.next().unwrap_or_default().to_string();
         let (who, op) = parse_snapshot_ref(&refname).unwrap_or_default();
         rows.push(SnapshotRow {
@@ -564,6 +801,9 @@ pub(crate) fn list_snapshots(git: &str, dir: &Path) -> Result<Vec<SnapshotRow>, 
             op,
             who,
             subject,
+            oid,
+            parents,
+            origin,
         });
     }
     Ok(rows)
@@ -571,8 +811,17 @@ pub(crate) fn list_snapshots(git: &str, dir: &Path) -> Result<Vec<SnapshotRow>, 
 
 // ── Restore (one-command recovery — issue #4 P2 follow-up) ───────────────
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum RestoreMode {
+    #[default]
+    Worktree,
+    Staged,
+    IndexOnly,
+}
+
 /// Options for [`restore_snapshot`]. Hand-built (no clap) — mirrors the rest
 /// of this crate's dependency discipline.
+#[derive(Default)]
 pub(crate) struct RestoreOpts<'a> {
     /// Explicit snapshot ref, or `None` to auto-resolve (the only one / the
     /// newest with `--yes`).
@@ -580,25 +829,34 @@ pub(crate) struct RestoreOpts<'a> {
     /// Proceed with the newest when several snapshots exist (else the caller
     /// gets [`RestoreError::Ambiguous`] and must choose — we never guess).
     pub(crate) assume_yes: bool,
-    /// Leave the restored paths staged (the classic `checkout <tree> -- .`
-    /// side effect). Default false — a user recovering lost files does not
-    /// expect them silently staged into the next commit.
-    pub(crate) staged: bool,
+    /// The full snapshot OID reported by a previous inventory.
+    pub(crate) expect_oid: Option<&'a str>,
+    /// Pins a saved task, never the destination. Rechecked before writes.
+    pub(crate) receipt: Option<&'a Path>,
+    pub(crate) mode: RestoreMode,
     /// Agent name for the pre-restore safety snapshot's `who` slot.
     pub(crate) agent: &'a str,
+    pub(crate) preview: Option<Preview>,
+    pub(crate) apply_json: bool,
+    pub(crate) with_plan_id: bool,
+    pub(crate) expect_plan: Option<&'a str>,
+    pub(crate) verbose: bool,
+}
+
+impl RestoreOpts<'_> {
+    // JSON plans are consumed by --expect-oid, so both read original objects.
+    fn original_objects(&self) -> bool {
+        self.expect_oid.is_some() || self.receipt.is_some() || self.preview == Some(Preview::Json)
+    }
 }
 
 pub(crate) struct RestoreOutcome {
-    pub(crate) restored_from: String,
-    pub(crate) when: String,
-    pub(crate) op: String,
-    /// The safety snapshot of the pre-restore state (undo target), taken only
-    /// when the tree had uncommitted work to lose. `None` when it was clean.
-    pub(crate) pre_restore_ref: Option<String>,
-    pub(crate) paths_written: usize,
-    pub(crate) staged: bool,
-    /// The working tree already matched the snapshot — nothing was written.
-    pub(crate) already_current: bool,
+    pub(crate) row: SnapshotRow,
+    pub(crate) repo: PathBuf,
+    pub(crate) mode: RestoreMode,
+    pub(crate) paths: Vec<Vec<u8>>,
+    pub(crate) pre_restore: Option<PublishedSnapshot>,
+    pub(crate) plan_id: Option<String>,
 }
 
 pub(crate) enum RestoreError {
@@ -609,16 +867,37 @@ pub(crate) enum RestoreError {
     NotOurRef(String),
     /// A well-formed snapshot ref that doesn't resolve.
     NoSuchSnapshot(String),
+    /// Ref still exists, but no longer refers to the object the caller reviewed.
+    OidMismatch { expected: String, actual: String },
+    /// The destination no longer matches the reviewed plan.
+    PlanChanged,
     /// Several snapshots and no explicit ref / `--yes`: refuse to guess.
     /// Carries the candidates (newest first) for the caller to display.
     Ambiguous(Vec<SnapshotRow>),
-    /// The pre-restore safety snapshot failed — fail CLOSED. Unlike
-    /// `maybe_snapshot` (which fails open so it never blocks the git op it is
-    /// protecting), restore is OUR OWN command: there is no reason to overwrite
-    /// unsaved work once the safety net is known to be down.
+    /// Always refuse a restore that could not first preserve local work.
     PreRestoreFailed(String),
     /// A git plumbing step failed.
     Git(String),
+}
+
+fn check_restore_env() -> Result<(), RestoreError> {
+    check_worktree_env("restoring a worktree").map_err(RestoreError::Git)
+}
+
+pub(crate) fn check_worktree_env(operation: &str) -> Result<(), String> {
+    // A surrounding hook can point Git elsewhere even with an explicit -C.
+    for name in [
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+    ] {
+        if std::env::var_os(name).is_some() {
+            return Err(format!("unset {name} before {operation}"));
+        }
+    }
+    Ok(())
 }
 
 /// Restore the working tree from a snapshot — the one-command form of the
@@ -630,99 +909,187 @@ pub(crate) fn restore_snapshot(
     dir: &Path,
     opts: &RestoreOpts,
 ) -> Result<RestoreOutcome, RestoreError> {
-    let refname = resolve_restore_target(git, dir, opts)?;
-    let (_who, op) = parse_snapshot_ref(&refname).unwrap_or_default();
-    let when = ref_committerdate(git, dir, &refname);
-
-    let changed = restore_changed_paths(git, dir, &refname).map_err(RestoreError::Git)?;
-    if changed.is_empty() {
-        return Ok(RestoreOutcome {
-            restored_from: refname,
-            when,
-            op,
-            pre_restore_ref: None,
-            paths_written: 0,
-            staged: opts.staged,
-            already_current: true,
-        });
-    }
-
-    // Safety net FIRST, fail-closed: restore overwrites the working tree, so
-    // capture whatever uncommitted state exists before touching it. Skip only
-    // when there is genuinely nothing uncommitted to lose.
-    let pre_restore_ref = if is_clean(git, dir) {
-        None
-    } else {
-        Some(create_snapshot(git, dir, opts.agent, "restore").map_err(RestoreError::PreRestoreFailed)?)
-    };
-
-    let pathspec = join_nul(&changed);
-    checkout_paths(git, dir, &refname, &pathspec).map_err(RestoreError::Git)?;
-    if !opts.staged {
-        // Best-effort: the files ARE recovered; a failure to unstage is a
-        // cosmetic index nuisance, not a reason to fail a successful recovery.
-        if let Err(e) = unstage_paths(git, dir, &pathspec) {
-            eprintln!(
-                "agentic-git: warning \u{2014} restored files are staged; could not unstage ({e})"
-            );
-        }
-    }
-
-    Ok(RestoreOutcome {
-        restored_from: refname,
-        when,
-        op,
-        pre_restore_ref,
-        paths_written: changed.len(),
-        staged: opts.staged,
-        already_current: false,
-    })
+    checked_restore(git, dir, opts, None)
 }
 
-fn resolve_restore_target(git: &str, dir: &Path, opts: &RestoreOpts) -> Result<String, RestoreError> {
-    if let Some(r) = opts.target_ref {
+fn prepare_restore(
+    git: &str,
+    dir: &Path,
+    opts: &RestoreOpts,
+    review: Option<&review::Review>,
+) -> Result<(RestoreOutcome, String), RestoreError> {
+    check_restore_env()?;
+    let caller = access::target(git, dir, "snapshots restore").map_err(RestoreError::Git)?;
+    let (root, actor) = match caller {
+        Some(target) => (target.root, target.agent),
+        None => (
+            git_path(git, dir, "--show-toplevel").map_err(RestoreError::Git)?,
+            opts.agent.to_owned(),
+        ),
+    };
+    let row = resolve_restore_target(git, &root, opts)?;
+    // Use the resolved object and worktree throughout, including the report.
+    let mut result = RestoreOutcome {
+        row,
+        repo: root,
+        mode: opts.mode,
+        paths: Vec::new(),
+        pre_restore: None,
+        plan_id: None,
+    };
+    let dir = &result.repo;
+    let original = opts.original_objects();
+    let staged = opts.mode == RestoreMode::Staged;
+    if opts.mode != RestoreMode::IndexOnly {
+        result.paths = restore_changed_paths(git, dir, &result.row.oid, original, staged)
+            .map_err(RestoreError::Git)?;
+    }
+    if let Some(review) = review {
+        review.check(&result)?;
+    }
+    // Reject stale plans before a safety snapshot, index.lock, or even a
+    // no-op. Index-only paths are a pure diff of the pinned parents and HEAD.
+    if opts.with_plan_id || opts.expect_plan.is_some() {
+        let id = review::plan_id(git, &result)?;
+        if opts.expect_plan.is_some_and(|expected| expected != id) {
+            return Err(RestoreError::PlanChanged);
+        }
+        result.plan_id = Some(id);
+    }
+    Ok((result, actor))
+}
+
+fn checked_restore(
+    git: &str,
+    dir: &Path,
+    opts: &RestoreOpts,
+    review: Option<&review::Review>,
+) -> Result<RestoreOutcome, RestoreError> {
+    let (mut result, actor) = prepare_restore(git, dir, opts, review)?;
+    let dir = &result.repo;
+    if opts.mode == RestoreMode::IndexOnly {
+        result.paths = index::apply(git, dir, &result.row, opts.preview.is_some())
+            .map_err(RestoreError::Git)?;
+        return Ok(result);
+    }
+
+    if opts.preview.is_some() || result.paths.is_empty() {
+        return Ok(result);
+    }
+
+    // Preserve local edits before overwriting files. A failed capture must
+    // stop the restore before running the first Git write.
+    if !is_clean(git, dir) {
+        result.pre_restore = Some(
+            publish_snapshot(git, dir, &actor, "restore")
+                .map_err(RestoreError::PreRestoreFailed)?,
+        );
+    }
+
+    // Git status and a large safety capture may both take time. Check the
+    // reviewed destination again after that gap, including a change in the
+    // set of paths. Keep any completed backup if this second check fails.
+    if opts.expect_plan.is_some() || review.is_some() {
+        prepare_restore(git, dir, opts, review)?;
+    }
+    let pathspec = join_nul(&result.paths);
+    let mut restore = object_reader(git, opts.original_objects());
+    restore
+        .arg("-C")
+        .arg(dir)
+        .args(["restore", "--source", &result.row.oid, "--worktree"]);
+    if opts.mode == RestoreMode::Staged {
+        restore.arg("--staged");
+    }
+    restore.args(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    stat::restore(
+        git,
+        dir,
+        &result.paths,
+        opts.mode == RestoreMode::Staged,
+        |index| {
+            if let Some(index) = index {
+                restore.env("GIT_INDEX_FILE", index);
+            }
+            run_pathspec_stdin(&mut restore, &pathspec, "restore")
+        },
+    )
+    .map_err(RestoreError::Git)?;
+    Ok(result)
+}
+
+fn resolve_restore_target(
+    git: &str,
+    dir: &Path,
+    opts: &RestoreOpts,
+) -> Result<SnapshotRow, RestoreError> {
+    let saved = opts
+        .receipt
+        .map(|file| receipt::Receipt::read(file, dir))
+        .transpose()
+        .map_err(RestoreError::Git)?;
+    let target = saved
+        .as_ref()
+        .map(|r| r.refname.as_str())
+        .or(opts.target_ref);
+    let mut rows = match restore_candidates(git, dir, target, opts.original_objects()) {
+        // An unsigned record can contain arbitrary text. Don't echo its
+        // missing ref into the child's stderr or the owner's task log.
+        Err(RestoreError::NoSuchSnapshot(_)) if saved.is_some() => {
+            return Err(RestoreError::Git(
+                "receipt snapshot not found. Check the task record and snapshot list.".into(),
+            ));
+        }
+        found => found?,
+    };
+    if rows.len() > 1 && !opts.assume_yes {
+        return Err(RestoreError::Ambiguous(rows));
+    }
+    let row = rows.remove(0);
+    // Compare once, after enforcing worktree ownership and before diff, safety
+    // snapshot, or index.lock. Both restore paths use only this resolved OID.
+    if let Some(expected) = saved.as_ref().map(|r| r.oid.as_str()).or(opts.expect_oid) {
+        if !row.oid.eq_ignore_ascii_case(expected) {
+            return Err(RestoreError::OidMismatch {
+                expected: expected.to_owned(),
+                actual: row.oid,
+            });
+        }
+    }
+    if let Some(receipt) = saved {
+        receipt.check(git, dir, &row).map_err(RestoreError::Git)?;
+    }
+    Ok(row)
+}
+
+fn restore_candidates(
+    git: &str,
+    dir: &Path,
+    target_ref: Option<&str>,
+    original: bool,
+) -> Result<Vec<SnapshotRow>, RestoreError> {
+    if let Some(r) = target_ref {
         if !r.starts_with(SNAPSHOT_REF_PREFIX) {
             return Err(RestoreError::NotOurRef(r.to_string()));
         }
-        if !ref_exists(git, dir, r) {
+    }
+    let mut rows = read_snapshots(git, dir, original).map_err(RestoreError::Git)?;
+    if let Some(r) = target_ref {
+        rows.retain(|row| row.refname == r);
+        if rows.is_empty() {
             return Err(RestoreError::NoSuchSnapshot(r.to_string()));
         }
-        return Ok(r.to_string());
     }
-    let mut rows = list_snapshots(git, dir).map_err(RestoreError::Git)?;
-    // `iso-strict` timestamps sort lexicographically == chronologically, but
-    // are only second-granular AND every snapshot's date is forced to `now`
-    // (Δd) — so two ops in the same second tie. Break the tie by the ref's own
-    // `(<utc-ts>, <seq>)` creation order (see `snapshot_order_key`), so
-    // "newest" is the genuinely-last snapshot, not whichever `for-each-ref`
-    // happened to list last, for snapshots allocated one after another. The
-    // residual best-effort case is any pair whose allocations genuinely
-    // OVERLAPPED — regardless of `who`, since `unique_ref_name` lists then
-    // writes without a lock, so both can take the same seq. Those fall back to
-    // `for-each-ref` order; serialising allocation is out of scope here.
-    rows.sort_by(|a, b| {
-        b.when
-            .cmp(&a.when)
-            .then_with(|| snapshot_order_key(&b.refname).cmp(&snapshot_order_key(&a.refname)))
-    });
-    match rows.len() {
-        0 => Err(RestoreError::NoSnapshots),
-        1 => Ok(rows.remove(0).refname),
-        _ if opts.assume_yes => Ok(rows.remove(0).refname),
-        _ => Err(RestoreError::Ambiguous(rows)),
+    if rows.is_empty() {
+        return Err(RestoreError::NoSnapshots);
     }
-}
-
-fn ref_committerdate(git: &str, dir: &Path, refname: &str) -> String {
-    git_bypass(git)
-        .arg("-C")
-        .arg(dir)
-        .args(["for-each-ref", "--format=%(committerdate:iso-strict)", refname])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+    keep_current(git, dir, &mut rows).map_err(RestoreError::Git)?;
+    if rows.is_empty() {
+        return Err(RestoreError::Git(
+            "no matching worktree snapshot; foreign or legacy snapshots require manual inspection with git show".into(),
+        ));
+    }
+    Ok(rows)
 }
 
 /// Paths the restore will write: everything in the snapshot that differs from
@@ -732,11 +1099,90 @@ fn ref_committerdate(git: &str, dir: &Path, refname: &str) -> String {
 /// here as `D` and is recovered. `-z` keeps paths with spaces/newlines intact;
 /// each path is kept as RAW BYTES (never lossily decoded) so a non-UTF-8
 /// filename round-trips unchanged into the pathspec fed back to git.
-fn restore_changed_paths(git: &str, dir: &Path, refname: &str) -> Result<Vec<Vec<u8>>, String> {
-    let out = git_bypass(git)
-        .arg("-C")
-        .arg(dir)
-        .args(["diff", "--name-status", "--no-renames", "-z", refname, "--", "."])
+fn restore_changed_paths(
+    git: &str,
+    dir: &Path,
+    oid: &str,
+    original: bool,
+    staged: bool,
+) -> Result<Vec<Vec<u8>>, String> {
+    let command = || {
+        let mut c = object_reader(git, original);
+        c.env("GIT_OPTIONAL_LOCKS", "0")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "diff.autoRefreshIndex=true"]);
+        c
+    };
+    let mut paths = stat::view(git, dir, |index, _| {
+        diff_paths(command().env("GIT_INDEX_FILE", index), oid, false)
+    })?;
+    if staged {
+        // The worktree may already match when the real index still differs.
+        paths.extend(diff_paths(&mut command(), oid, true)?);
+        paths.sort_unstable();
+        paths.dedup();
+    }
+    if destination::check(git, dir, &paths, staged)? {
+        // Git reports files missing from the real index as deleted even if
+        // a prior worktree-only restore put them back. Compare with a private
+        // source index so Git itself handles modes, filters and symlinks.
+        let private = git_path(git, dir, "--absolute-git-dir")?;
+        let actual = scratch::with_index(&private, "compare", |index| {
+            compare_source_index(command, oid, index)
+        })?;
+        paths.retain(|p| actual.contains(p));
+    }
+    Ok(paths)
+}
+
+fn compare_source_index(
+    command: impl Fn() -> Command,
+    oid: &str,
+    index: &Path,
+) -> Result<HashSet<Vec<u8>>, String> {
+    let compare = || {
+        let mut cmd = command();
+        cmd.env("GIT_INDEX_FILE", index).args([
+            "-c",
+            "core.splitIndex=false",
+            "-c",
+            "core.sparseCheckout=false",
+        ]);
+        cmd
+    };
+    let out = compare()
+        .args(["read-tree", oid])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "compare snapshot: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(diff_paths(&mut compare(), oid, false)?
+        .into_iter()
+        .collect())
+}
+
+fn diff_paths(cmd: &mut Command, oid: &str, cached: bool) -> Result<Vec<Vec<u8>>, String> {
+    cmd.arg("diff");
+    if cached {
+        cmd.arg("--cached");
+    }
+    let out = cmd
+        // A gitlink stores only a nested commit ID. A worktree restore must
+        // leave the nested checkout alone, even when it is untracked here.
+        .args([
+            "--name-status",
+            "--no-renames",
+            "--ignore-submodules=all",
+            "-z",
+            oid,
+            "--",
+            ".",
+        ])
         .output()
         .map_err(|e| format!("spawn `diff`: {e}"))?;
     if !out.status.success() {
@@ -752,7 +1198,9 @@ fn restore_changed_paths(git: &str, dir: &Path, refname: &str) -> Result<Vec<Vec
         if status.first() == Some(&b'A') {
             continue;
         }
-        paths.push(path.to_vec());
+        if !is_management_path(path) {
+            paths.push(path.to_vec());
+        }
     }
     Ok(paths)
 }
@@ -775,31 +1223,8 @@ fn join_nul(paths: &[Vec<u8>]) -> Vec<u8> {
 /// limit and one invocation handles any count. (fugu PR #10 review: repro'd
 /// with 60k paths.)
 fn run_pathspec_stdin(cmd: &mut Command, pathspec_nul: &[u8], label: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::process::Stdio;
-    let mut child = cmd
-        // Treat every fed pathspec as a LITERAL path, never magic. A perfectly
-        // legal filename that begins with git's pathspec-magic sigil — e.g.
-        // `:(glob)literal.txt` or `:/foo` — would otherwise be parsed as a
-        // pathspec expression and fail to match, so restore could not recover a
-        // file it had faithfully snapshotted. (fugu PR #10 review, repro'd.)
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("spawn `{label}`: {e}"))?;
-    // Take + write + drop the handle so its EOF unblocks the child before we
-    // wait (a held-open stdin would deadlock).
-    child
-        .stdin
-        .take()
-        .ok_or_else(|| format!("`{label}`: no stdin pipe"))?
-        .write_all(pathspec_nul)
-        .map_err(|e| format!("`{label}` write stdin: {e}"))?;
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("`{label}` wait: {e}"))?;
+    cmd.env("GIT_LITERAL_PATHSPECS", "1");
+    let out = run_with_input(cmd, pathspec_nul, label)?;
     if !out.status.success() {
         return Err(format!(
             "`{label}` failed: {}",
@@ -809,33 +1234,41 @@ fn run_pathspec_stdin(cmd: &mut Command, pathspec_nul: &[u8], label: &str) -> Re
     Ok(())
 }
 
-fn checkout_paths(git: &str, dir: &Path, refname: &str, pathspec_nul: &[u8]) -> Result<(), String> {
-    run_pathspec_stdin(
-        git_bypass(git).arg("-C").arg(dir).args([
-            "checkout",
-            refname,
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-        ]),
-        pathspec_nul,
-        "checkout",
-    )
-}
-
-/// Undo `checkout`'s index side effect for exactly the restored paths, so the
-/// recovery lands in the working tree UNSTAGED. Scoped to the restored paths
-/// (not `reset -- .`) so any unrelated pre-existing staged content survives.
-fn unstage_paths(git: &str, dir: &Path, pathspec_nul: &[u8]) -> Result<(), String> {
-    run_pathspec_stdin(
-        git_bypass(git).arg("-C").arg(dir).args([
-            "reset",
-            "-q",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-        ]),
-        pathspec_nul,
-        "reset",
-    )
+/// Drain Git's output while streaming paths, including for large batches of
+/// ignored files where both pipe buffers can fill before the input is consumed.
+fn run_with_input(
+    cmd: &mut Command,
+    input: &[u8],
+    label: &str,
+) -> Result<std::process::Output, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn `{label}`: {e}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| format!("`{label}`: no stdin pipe"))?;
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(input));
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("`{label}` wait: {e}"))?;
+        let write = writer
+            .join()
+            .map_err(|_| format!("`{label}` input worker failed"))?;
+        write.map_err(|e| {
+            format!(
+                "`{label}` write stdin: {e} {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )
+        })?;
+        Ok(output)
+    })
 }
 
 // ── Push guard (Δa v5) ──────────────────────────────────────────────────

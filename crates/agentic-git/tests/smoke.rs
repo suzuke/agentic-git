@@ -159,6 +159,14 @@ fn run_refuses_home_with_path_separator_smoke() {
         "must explain why: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let branches = Command::new(&rg)
+        .args(["branch", "--list", "feat/colon"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(branches.status.success() && branches.stdout.is_empty());
+    assert!(!home.join("runtime/colon/binding.json").exists());
+    assert!(!home.join("worktrees/colon/feat/colon").exists());
     let _ = std::fs::remove_dir_all(&root);
 }
 

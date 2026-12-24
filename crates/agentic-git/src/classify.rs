@@ -7,6 +7,14 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
+mod branch;
+mod checkout;
+mod opencode;
+mod worktree;
+pub(crate) use branch::guard_shared_branch;
+pub(crate) use checkout::checkout_target;
+pub(crate) use worktree::{bound_path_directory, restore_targets};
+
 // ── Classification ──────────────────────────────────────────────────────
 
 #[derive(Debug, PartialEq, Eq)]
@@ -150,7 +158,14 @@ pub(crate) fn warn_workspace_drift_once(
     if !is_workspace_clone_drift(home, agent, &cwd_c, worktree) {
         return false;
     }
-    eprintln!("{}", drift_warning_message(&cwd_c, worktree));
+    if output::full_diagnostics() {
+        eprintln!("{}", drift_warning_message(&cwd_c, worktree));
+    } else {
+        eprintln!(
+            "agentic-git: warning #2234 cwd/worktree drift. Edits in {cwd_c:?} are separate from \
+             {worktree:?}. Check both directories before committing."
+        );
+    }
     write_git_event_typed(
         home,
         agent,
@@ -224,6 +239,7 @@ pub(crate) fn is_mutating_local(subcmd: &str) -> bool {
         "commit"
             | "pull"
             | "reset"
+            | "clean"
             | "revert"
             | "cherry-pick"
             | "stash"
@@ -257,6 +273,9 @@ pub(crate) fn is_mutating_local(subcmd: &str) -> bool {
 /// subcommand) is skipped — `args[1..]` are scanned for a ref-mutating flag or a
 /// positional ref name.
 pub(crate) fn branch_tag_names_ref(subcmd: &str, args: &[String]) -> bool {
+    if subcmd == "branch" && branch::may_write(args) {
+        return true;
+    }
     if !matches!(subcmd, "branch" | "tag") {
         return false;
     }
@@ -492,7 +511,7 @@ pub(crate) fn effective_cwd_through_globals(args: &[String], sub_idx: usize) -> 
 /// canonical protection.
 pub(crate) fn strip_target_overrides(args: &[String]) -> Vec<String> {
     let sub_idx = match subcommand_index(args) {
-        Some(i) if is_mutating_local(args[i].as_str()) => {
+        Some(i) if is_mutating_local(&args[i]) || worktree::routed_paths(&args[i]) => {
             if args[i].as_str() == "submodule" && !submodule_op_is_write(&args[i + 1..]) {
                 return args.to_vec();
             }
@@ -644,8 +663,8 @@ pub(crate) fn classify(
         // binding); `git reset --hard` remains the agent's self-recovery tool.
         // Deferred to follow-up (ref/porcelain nuance, not index plumbing):
         // `restore --staged`, `update-ref`, `symbolic-ref`.
-        "commit" | "pull" | "reset" | "revert" | "cherry-pick" | "stash" | "merge" | "rebase"
-        | "am" | "add" | "rm" | "mv" | "read-tree" | "update-index" | "apply" => {
+        "commit" | "pull" | "reset" | "clean" | "revert" | "cherry-pick" | "stash" | "merge"
+        | "rebase" | "am" | "add" | "rm" | "mv" | "read-tree" | "update-index" | "apply" => {
             if !bound {
                 return Action::Deny("unbound — no active task assignment".into());
             }
@@ -675,53 +694,16 @@ pub(crate) fn classify(
                 }
                 return Action::Deny("unbound — no active task assignment".into());
             }
-            // A `checkout <tree-ish> -- <pathspec>` restores working-tree paths
-            // from that tree; it does NOT switch branches (the bound branch is
-            // unchanged). Denying it as "cross-branch" broke the recovery
-            // layer's OWN documented restore — `git checkout <snapshot-ref> -- .`
-            // — leaving snapshots un-restorable without bypass (impl-review
-            // finding). Only `switch`, and `checkout` WITHOUT a `--` pathspec,
-            // are branch-switch shapes the cross-branch guard should judge.
-            let is_pathspec_restore =
-                args.first().is_some_and(|s| s == "checkout") && args.iter().any(|a| a == "--");
-            // Check for cross-branch attempt.
-            if let Some(ref assigned) = binding.branch {
-                if !is_pathspec_restore
-                    && !target_branch.is_empty()
-                    && target_branch != assigned
-                    && !target_branch.starts_with('-')
-                {
-                    // Sprint 57 Wave 2 Track D: gh post-merge cleanup exemption.
-                    if is_gh_post_merge_cleanup_checkout(target_branch, parent_is_gh) {
-                        return Action::SilentExempt {
-                            target_branch: target_branch.to_string(),
-                            reason: format!(
-                                "gh post-merge cleanup checkout to '{target_branch}' \
-                                 from binding-branch '{assigned}' \
-                                 (parent process detected as `gh`); \
-                                 PR merge already succeeded — silent exit avoids \
-                                 noisy false-positive deny on the operator's terminal"
-                            ),
-                        };
-                    }
-                    // #3479: the shim cannot tell a tracked-file pathspec from a
-                    // branch name without repo queries, so the deny stays — but
-                    // the message steers a same-branch file restore to the two
-                    // shapes that already pass (`restore` arm; is_pathspec_restore
-                    // above). Message-only; the permission surface is unchanged.
-                    return Action::Deny(format!(
-                        "cross-branch — assigned to '{assigned}', cannot switch to '{target_branch}'. \
-                         If '{target_branch}' is a file you meant to restore on the current branch, \
-                         use `git restore {target_branch}` or `git checkout -- {target_branch}` — \
-                         both pass; a bare `git checkout <path>` reads as a branch switch."
-                    ));
-                }
-            }
-            if let Some(ref wt) = binding.worktree {
-                Action::ChdirPass(wt.clone())
-            } else {
-                Action::Deny("bound but no worktree path".into())
-            }
+            checkout::classify_bound(args, binding, parent_is_gh)
+        }
+        // Listing managed worktrees is a read. Keep every lifecycle action denied.
+        "worktree"
+            if args.get(1).is_some_and(|s| s == "list")
+                && args[2..]
+                    .iter()
+                    .all(|s| matches!(s.as_str(), "--porcelain" | "-z" | "-v" | "--verbose")) =>
+        {
+            deny_unbound_else_chdir(bound, binding)
         }
         // Worktree management: always deny (fleet-managed).
         "worktree" => Action::Deny(
@@ -735,13 +717,12 @@ pub(crate) fn classify(
         // update-index/apply (#1511), these need FLAG/ARG discrimination so the
         // read-only / working-tree forms aren't over-denied.
         //
-        // `restore`: only `--staged`/`-S` touches the INDEX (per-worktree →
-        // ChdirPass isolates a bound agent). A bare or `--worktree` restore
-        // touches the working tree only — left as a non-mutating passthrough
-        // (#1511fu scope; matches the operator's "don't block bare restore").
+        // A working-tree restore discards edits too. A managed caller that
+        // loses its assignment must never fall through to the caller's cwd.
+        // The operator's standalone working-tree restore remains available.
         "restore" => {
-            let touches_index = args.iter().any(|a| a == "--staged" || a == "-S");
-            if touches_index {
+            let touches_index = restore_targets(args.get(1..).unwrap_or_default()).index;
+            if is_agent_caller || touches_index {
                 deny_unbound_else_chdir(bound, binding)
             } else {
                 pass_unbound_else_chdir(bound, binding)
@@ -856,6 +837,7 @@ pub(crate) const KNOWN_SUBCOMMANDS: &[&str] = &[
     "commit",
     "pull",
     "reset",
+    "clean",
     "revert",
     "cherry-pick",
     "stash",
@@ -919,6 +901,21 @@ pub(crate) fn classify_argv(
         .and_then(|i| args.get(i))
         .map(|s| s.as_str())
         .unwrap_or("");
+    // Keep the existing refusal for a clean behind global options. Routing
+    // an explicit directory to a different checkout can delete unrelated files.
+    if subcmd == "clean" && sub_idx.is_some_and(|i| i > 0) {
+        return Action::Deny(
+            "clean with leading git global options is unsupported; run git clean in the target worktree".into(),
+        );
+    }
+    // Only the exact, independently checked OpenCode snapshot protocol may
+    // preserve its secondary Git directory for staging. Do not make these
+    // plumbing commands globally known or strip the target from a rejected add.
+    if let Some(i) = sub_idx.filter(|&i| i > 0) {
+        if let Some(action) = opencode::classify_store(&args[..i], &args[i..], binding) {
+            return action;
+        }
+    }
     // reviewer4 ②③: a token resolved from BEHIND ≥1 leading global (`sub_idx > 0`)
     // that classify has no policy for is treated as an option hiding the real
     // subcommand → fail closed. `sub_idx == Some(0)` (no leading global) and
@@ -1264,8 +1261,22 @@ pub(crate) fn enforce_agent_canonical_bypass_deny(args: &[String]) {
     // #2379 ② (r6): the unique header + canonical-specific bypass live in a
     // testable formatter (so the no-"security"-wording meta-test covers THIS prose
     // too, not just the Action::Deny path) — it reuses the shared `deny_remedy_lines`.
-    for line in format_canonical_bypass_deny(&agent, sub) {
-        eprintln!("{line}");
+    if output::stderr() {
+        eprintln!(
+            "{}",
+            output::text(
+                "Blocked in the main checkout. Use the assigned worktree.",
+                "已攔下主目錄的操作。請在指定工作區執行。",
+            )
+        );
+        std::process::exit(1);
+    }
+    if output::full_diagnostics() {
+        for line in format_canonical_bypass_deny(&agent, sub) {
+            eprintln!("{line}");
+        }
+    } else {
+        eprintln!("agentic-git: DENIED git {sub} in the main checkout. Use the assigned worktree.");
     }
     std::process::exit(1);
 }

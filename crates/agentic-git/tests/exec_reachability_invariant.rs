@@ -343,7 +343,7 @@ fn expected_whitelist() -> BTreeMap<String, usize> {
         // Bypass early path: `if should_bypass()` — audited/deny-checked
         // above the exec (§7 3-layer bypass; #2158 audit; #2234 deny).
         "lib.rs :: shim_main :: call exec_real_git @ if should_bypass",
-        // No-agent early path: `if agent.is_empty() || home.is_empty()` —
+        // No-agent early path: neither an agent identity nor a run marker —
         // non-agent caller passthrough (#2234 defect#2 instrumentation above).
         "lib.rs :: shim_main :: call exec_real_git @ if is_empty",
         // #34: nested submodule--helper at depth > 0 — pass through without

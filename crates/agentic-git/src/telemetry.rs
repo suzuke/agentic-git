@@ -133,10 +133,112 @@ pub(crate) fn log_init_heartbeat_forensics(home: &str, agent: &str, args: &[Stri
 
 // ── Error + Telemetry ───────────────────────────────────────────────────
 
-pub(crate) fn emit_deny_error(subcmd: &str, reason: &str, agent: &str, binding: Option<&Binding>) {
-    for line in format_deny_error(subcmd, reason, agent, binding) {
-        eprintln!("{line}");
+pub(crate) fn emit_deny_error(
+    args: &[String],
+    reason: &str,
+    agent: &str,
+    binding: Option<&Binding>,
+) {
+    let subcmd = args.first().map(String::as_str).unwrap_or_default();
+    let branch = binding.and_then(|b| b.branch.as_deref());
+    let target = match subcmd {
+        "checkout" | "switch" => checkout_target(args).ok().flatten(),
+        _ => None,
+    };
+    if output::stderr() {
+        eprintln!("{}", brief_denial(subcmd, target, reason, branch));
+        return;
     }
+    if output::full_diagnostics() {
+        for line in format_deny_error(subcmd, reason, agent, binding) {
+            eprintln!("{line}");
+        }
+        return;
+    }
+    eprintln!("{}", agent_denial(subcmd, target, reason, branch));
+}
+
+// Keep the English identifiers used by scripts. Never suggest escaping the
+// session. The full reason goes to the audit event independently of rendering.
+fn agent_denial(subcmd: &str, target: Option<&str>, reason: &str, branch: Option<&str>) -> String {
+    use output::inline;
+    let message = if reason.starts_with("cross-branch — ") {
+        let assigned = branch.unwrap_or("<assigned branch>");
+        let mut hint = format!("cross-branch. Stay on {assigned:?}.");
+        if subcmd == "checkout" && target.is_some_and(|s| s.contains(['/', '.'])) {
+            hint.push_str(" For a file, check git status --short first.");
+        }
+        hint
+    } else if reason.starts_with("worktree lifecycle") {
+        "worktree lifecycle is session-managed. Use the assigned worktree.".into()
+    } else if reason.starts_with("unbound —") || reason == "bound but no worktree path" {
+        "unbound. Stop and request a worktree from the session owner.".into()
+    } else if reason.starts_with("bare force-push denied") {
+        "bare force-push denied. Review remote changes before using --force-with-lease.".into()
+    } else if reason.starts_with("push range contains a trust-root file") {
+        "push range contains a trust-root file. Review the outgoing commits.".into()
+    } else if reason.starts_with("could not verify the push against the trust-root denylist") {
+        "could not verify the push against the trust-root denylist. Check the base branch and outgoing commits.".into()
+    } else if let Some((flag, _)) =
+        reason.split_once(" pushes ALL local refs (including protected ones)")
+    {
+        format!("{flag} pushes ALL local refs. Only target the assigned branch.")
+    } else if reason.starts_with("SNAPSHOT_REF_PUSH:") {
+        "SNAPSHOT_REF_PUSH. Keep snapshot refs and commits local.".into()
+    } else if reason.starts_with("cross-branch push") {
+        format!(
+            "cross-branch push. Only target {:?}.",
+            branch.unwrap_or("<assigned branch>")
+        )
+    } else {
+        reason.to_owned()
+    };
+    format!(
+        "agentic-git: ERROR git {} denied — {}",
+        inline(subcmd),
+        inline(&message)
+    )
+}
+
+fn brief_denial(subcmd: &str, target: Option<&str>, reason: &str, branch: Option<&str>) -> String {
+    use output::{chinese, inline, text};
+    if let (Some(to), Some(assigned)) = (target, branch) {
+        if matches!(subcmd, "checkout" | "switch") && reason.starts_with("cross-branch — ") {
+            let (to, assigned) = (inline(to), inline(assigned));
+            let mut message = if chinese() {
+                format!("已攔下切換到 {to}。此工作階段限用 {assigned}。")
+            } else {
+                format!("Blocked switch to {to}. This session is assigned to {assigned}.")
+            };
+            if subcmd == "checkout" && to.contains(['/', '.']) {
+                message.push_str(text(
+                    "\nFor a file, use git restore -- <path>.",
+                    "\n若要還原檔案，請用 git restore -- <路徑>。",
+                ));
+            }
+            return message;
+        }
+    }
+    if reason.starts_with("worktree lifecycle") {
+        return text(
+            "Blocked. Use agentic-git run to create a worktree.",
+            "已攔下。請用 agentic-git run 建立工作區。",
+        )
+        .into();
+    }
+    if reason.starts_with("unbound —") {
+        return text(
+            "No active worktree. Start a session with agentic-git run.",
+            "尚未綁定工作區。請先用 agentic-git run 啟動。",
+        )
+        .into();
+    }
+    format!(
+        "{} git {}\n{}",
+        text("Blocked", "已攔下"),
+        inline(subcmd),
+        inline(reason)
+    )
 }
 
 /// #2379 ②: the shared, context-aware "where to run this instead" remedy block,
@@ -336,6 +438,11 @@ pub(crate) fn build_git_event(
 /// #26: the single best-effort `fleet_events.jsonl` appender (never blocks;
 /// callers `exec` real git immediately after).
 pub(crate) fn append_git_event(home: &str, event: &serde_json::Value) {
+    // A partially cleared session has no trusted destination for the log.
+    // An empty Path would write fleet_events.jsonl into the caller's cwd.
+    if home.is_empty() {
+        return;
+    }
     // #3416: goes through the one serialized appender. Best-effort by contract —
     // a single non-blocking lock attempt, and on contention the record is SKIPPED.
     // Skipping is what preserves the never-blocks guarantee documented above; an
@@ -375,6 +482,50 @@ pub(crate) fn write_git_event_typed(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_denials_keep_routing_terms_without_operator_instructions() {
+        for (cmd, reason, expected) in [
+            ("checkout", "cross-branch — detail", "alpha/work"),
+            (
+                "worktree",
+                "worktree lifecycle is session-managed",
+                "worktree lifecycle",
+            ),
+            ("commit", "unbound — no active task assignment", "unbound"),
+            (
+                "push",
+                "bare force-push denied: detail",
+                "--force-with-lease",
+            ),
+            (
+                "push",
+                "could not verify the push against the trust-root denylist",
+                "base branch",
+            ),
+            (
+                "push",
+                "push range contains a trust-root file: detail",
+                "trust-root file",
+            ),
+            ("push", "SNAPSHOT_REF_PUSH: detail", "SNAPSHOT_REF_PUSH"),
+            ("push", "cross-branch push: detail", "alpha/work"),
+            (
+                "push",
+                "`--mirror` pushes ALL local refs (including protected ones)",
+                "--mirror",
+            ),
+            ("other", "unknown\n\x1b[2J", "unknown"),
+        ] {
+            let line = agent_denial(cmd, None, reason, Some("alpha/work"));
+            assert!(line.contains("denied") && line.contains(expected), "{line}");
+            assert!(
+                !line.contains("BYPASS") && !line.contains("detail"),
+                "{line}"
+            );
+            assert!(!line.chars().any(char::is_control), "{line}");
+        }
+    }
 
     /// Env var that switches this test binary into stress-worker mode.
     const WORKER_HOME: &str = "AGEND_3416_STRESS_WORKER_HOME";

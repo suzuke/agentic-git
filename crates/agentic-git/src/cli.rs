@@ -5,20 +5,47 @@
 //! guarded session (see `agentic-git` issue #1 — this module implements that
 //! design literally; do not re-derive it from first principles here).
 //!
-//! Subcommands: `run`, `version`. Anything else — including no subcommand —
+//! Subcommands: `run`, `recover`, `snapshots`, `version`. Anything else — including no subcommand —
 //! is a hard `exit(2)` with usage (Δ1): CLI mode never silently falls back to
 //! shim behavior.
+
+mod checkpoint;
+mod compact;
+mod dispatch;
+mod install;
+pub(crate) use install::protect_commit;
+mod marker;
+mod recover;
+mod repair;
+mod save;
+mod session;
+mod triage;
+
+use crate::{output, snapshot::drafts};
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::snapshot::{Preview, RestoreMode, RestoreOpts};
 use agentic_git_core::{binding, integrity_core};
 
 pub fn cli_main() -> ! {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("run") => run_cmd(&args[1..]),
+        Some("drafts") if args.get(1).is_some_and(|s| s == "triage") => {
+            std::process::exit(triage::run(&args[2..]))
+        }
+        Some("drafts") if args.get(1).is_some_and(|s| s == "repair") => {
+            std::process::exit(repair::run(&args[2..]))
+        }
+        Some("drafts") if args.get(1).is_some_and(|s| s == "status") => {
+            std::process::exit(dispatch::status(&args[2..]))
+        }
+        Some("drafts") => std::process::exit(drafts::command(&args[1..])),
+        Some("__draft-commit") if args.len() == 1 => std::process::exit(drafts::commit_hook()),
+        Some("recover") => std::process::exit(recover::run(&args[1..])),
         Some("snapshots") => snapshots_cmd(&args[1..]),
         Some("version") => {
             println!("agentic-git {} (cli)", env!("CARGO_PKG_VERSION"));
@@ -42,9 +69,18 @@ fn print_usage(bad: Option<&str>) {
     }
     eprintln!(
         "Usage:\n  \
-         agentic-git run [--agent <name>] [--branch <branch>] [--base <ref>] -- <cmd...>\n  \
-         agentic-git snapshots list [--repo <path>]\n  \
-         agentic-git snapshots restore [<snapshot-ref>] [--repo <path>] [--yes] [--staged]\n  \
+         agentic-git run [--agent <name>] [--branch <branch>] [--base <ref>] [--protect-drafts [--retry-from <file> --expect-head <oid>]] [--checkpoint] [--checkpoint-file <path>] [--no-summary] -- <cmd...>\n  \
+         agentic-git run --agent <name> --branch <branch> --protect-drafts --retry-from <file> --expect-head <oid> --retry-once <job> --expect-tree <oid> [--after-repair <id>] --checkpoint-file <new> [--no-summary] -- <cmd...>\n  \
+         agentic-git drafts status --job <job> [--json]\n  \
+         agentic-git drafts check [--json]\n  \
+         agentic-git drafts triage --agent <name> --branch <branch> --retry-from <file> --expect-head <oid> [--expect-tree <oid>] [--json]\n  \
+         agentic-git drafts repair --agent <name> --branch <branch> --retry-from <file> --expect-head <oid> [--expect-tree <oid>] (--dry-run | (--apply | --verify-backup | --rollback) --expect-plan <id>) [--json]\n  \
+         agentic-git recover [--repo <path>]\n  \
+         agentic-git snapshots doctor [--verbose | --json]\n  \
+         agentic-git snapshots save [--repo <path>] [--json]\n  \
+         agentic-git snapshots list [--repo <path>] [--verbose | --json]\n  \
+         agentic-git snapshots restore [<snapshot-ref> [--expect-oid <oid>]] [--repo <path>] [--yes] [--staged | --index-only] [--dry-run [--json [--with-plan-id]] | --apply --json [--expect-plan <id>]] [--verbose]\n  \
+         agentic-git snapshots restore --receipt <file> [--repo <path>] [--staged | --index-only] --json (--dry-run | --apply --expect-plan <id>)\n  \
          agentic-git snapshots prune [--older-than <N>d] [--repo <path>]\n  \
          agentic-git version\n\n\
          To use the shim, invoke via <home>/bin/git (see README)."
@@ -56,18 +92,36 @@ fn print_usage(bad: Option<&str>) {
 fn print_snapshots_usage() {
     eprintln!(
         "Usage:\n  \
-         agentic-git snapshots list [--repo <path>]\n  \
-         agentic-git snapshots restore [<snapshot-ref>] [--repo <path>] [--yes] [--staged]\n  \
+         agentic-git snapshots doctor [--verbose | --json]\n  \
+         agentic-git snapshots save [--repo <path>] [--json]\n  \
+         agentic-git snapshots list [--repo <path>] [--verbose | --json]\n  \
+         agentic-git snapshots restore [<snapshot-ref> [--expect-oid <oid>]] [--repo <path>] [--yes] [--staged | --index-only] [--dry-run [--json [--with-plan-id]] | --apply --json [--expect-plan <id>]] [--verbose]\n  \
+         agentic-git snapshots restore --receipt <file> [--repo <path>] [--staged | --index-only] --json (--dry-run | --apply --expect-plan <id>)\n  \
          agentic-git snapshots prune [--older-than <N>d] [--repo <path>]\n\n\
-         restore with no ref uses the only snapshot (or --yes for the newest of\n  \
-         several); it writes the snapshot's files back to the working tree\n  \
-         without deleting anything created since, and saves your current state\n  \
-         first so the restore is itself undoable."
+         Only snapshots from this worktree can be restored. Use --dry-run to preview or --dry-run --json for a JSON plan.\n  \
+         --expect-oid requires an explicit ref and the full object ID from snapshots list --json.\n  \
+         --receipt selects the saved ref and OID. Preview returns a plan ID required for apply.\n  \
+         Use --with-plan-id on a JSON preview, then --expect-plan <id> on apply to reject changes.\n  \
+         --yes selects the newest matching snapshot. --staged also updates the index.\n  \
+         --index-only restores a saved index without changing files."
     );
 }
 
 fn snapshots_cmd(args: &[String]) -> ! {
     match args.first().map(String::as_str) {
+        Some("doctor") => {
+            let (json, verbose) = match &args[1..] {
+                [] => (false, false),
+                [arg] if arg == "--json" => (true, false),
+                [arg] if arg == "--verbose" => (false, true),
+                _ => {
+                    print_snapshots_usage();
+                    std::process::exit(2);
+                }
+            };
+            std::process::exit(i32::from(!super::snapshot::doctor::run(json, verbose)));
+        }
+        Some("save") => std::process::exit(save::run(&args[1..])),
         Some("list") => snapshots_list_cmd(&args[1..]),
         Some("prune") => snapshots_prune_cmd(&args[1..]),
         Some("restore") => snapshots_restore_cmd(&args[1..]),
@@ -84,29 +138,30 @@ fn snapshots_cmd(args: &[String]) -> ! {
     }
 }
 
-fn parse_repo_flag(args: &[String], caller: &str) -> Result<PathBuf, String> {
-    let mut i = 0;
-    let mut repo: Option<PathBuf> = None;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--repo" => {
-                i += 1;
-                let v = args.get(i).ok_or("`--repo` requires a value")?;
-                repo = Some(PathBuf::from(v));
-            }
-            other => return Err(format!("unknown flag `{other}` for `{caller}`")),
+fn parse_list_args(args: &[String]) -> Result<(PathBuf, bool, bool), String> {
+    let mut args = args.iter();
+    let mut repo = PathBuf::from(".");
+    let mut json = false;
+    let mut verbose = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--repo" => repo = PathBuf::from(args.next().ok_or("`--repo` requires a value")?),
+            "--json" if !verbose => json = true,
+            "--verbose" if !json => verbose = true,
+            other => return Err(format!("unknown flag `{other}` for `snapshots list`")),
         }
-        i += 1;
     }
-    Ok(repo.unwrap_or_else(|| PathBuf::from(".")))
+    Ok((repo, json, verbose))
 }
 
 fn parse_prune_args(args: &[String]) -> Result<(PathBuf, u64), String> {
     let mut i = 0;
     let mut repo: Option<PathBuf> = None;
-    let mut ttl_secs = super::snapshot::DEFAULT_TTL_SECS;
+    let mut ttl_secs = None;
     while i < args.len() {
         match args[i].as_str() {
+            "--repo" if repo.is_some() => return Err("duplicate `--repo`".into()),
+            "--older-than" if ttl_secs.is_some() => return Err("duplicate `--older-than`".into()),
             "--repo" => {
                 i += 1;
                 let v = args.get(i).ok_or("`--repo` requires a value")?;
@@ -115,28 +170,33 @@ fn parse_prune_args(args: &[String]) -> Result<(PathBuf, u64), String> {
             "--older-than" => {
                 i += 1;
                 let v = args.get(i).ok_or("`--older-than` requires a value")?;
-                ttl_secs = parse_older_than(v)?;
+                ttl_secs = Some(parse_older_than(v)?);
             }
             other => return Err(format!("unknown flag `{other}` for `snapshots prune`")),
         }
         i += 1;
     }
-    Ok((repo.unwrap_or_else(|| PathBuf::from(".")), ttl_secs))
+    Ok((
+        repo.unwrap_or_else(|| PathBuf::from(".")),
+        ttl_secs.unwrap_or(super::snapshot::DEFAULT_TTL_SECS),
+    ))
 }
 
 /// `<N>d` (days) — the only unit the issue's CLI surface specifies.
 fn parse_older_than(s: &str) -> Result<u64, String> {
     let days_str = s
         .strip_suffix(['d', 'D'])
+        .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
         .ok_or_else(|| format!("`--older-than` value {s:?} must look like `<N>d`"))?;
     let days: u64 = days_str
         .parse()
         .map_err(|_| format!("`--older-than` value {s:?} must look like `<N>d`"))?;
-    Ok(days * 24 * 60 * 60)
+    days.checked_mul(86_400)
+        .ok_or_else(|| format!("`--older-than` value {s:?} is too large"))
 }
 
 fn snapshots_list_cmd(args: &[String]) -> ! {
-    let repo = match parse_repo_flag(args, "snapshots list") {
+    let (repo, json, verbose) = match parse_list_args(args) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("agentic-git: snapshots list: {e}");
@@ -145,7 +205,34 @@ fn snapshots_list_cmd(args: &[String]) -> ! {
         }
     };
     let git = super::resolve_real_git();
+    let repo = match super::snapshot::access::target(&git, &repo, "snapshots list") {
+        Ok(Some(target)) => target.root,
+        Ok(None) => repo,
+        Err(e) => {
+            eprintln!("agentic-git: snapshots list: {e}");
+            std::process::exit(1);
+        }
+    };
+    if json {
+        match super::snapshot::inventory::list_json(&git, &repo) {
+            Ok(value) => {
+                println!("{value}");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("agentic-git: snapshots list: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     match super::snapshot::list_snapshots(&git, &repo) {
+        Ok(rows) if !verbose && output::stdout() => {
+            if let Err(e) = compact::list(&git, &repo, rows) {
+                eprintln!("agentic-git: snapshots list: {e}");
+                std::process::exit(1);
+            }
+            std::process::exit(0);
+        }
         Ok(rows) => {
             if rows.is_empty() {
                 println!("(no snapshots)");
@@ -180,6 +267,10 @@ fn snapshots_prune_cmd(args: &[String]) -> ! {
         }
     };
     let git = super::resolve_real_git();
+    if let Err(e) = super::snapshot::access::manual_prune() {
+        eprintln!("agentic-git: snapshots prune: {e}");
+        std::process::exit(1);
+    }
     match super::snapshot::prune_refs(&git, &repo, ttl_secs, None) {
         Ok(pruned) => {
             for r in &pruned {
@@ -195,42 +286,130 @@ fn snapshots_prune_cmd(args: &[String]) -> ! {
     }
 }
 
-/// `[<ref>] [--repo <path>] [--yes] [--staged]` — at most one positional
-/// (the snapshot ref). Hand-rolled to match the sibling commands' discipline.
-fn parse_restore_args(args: &[String]) -> Result<(PathBuf, Option<String>, bool, bool), String> {
-    let mut repo: Option<PathBuf> = None;
-    let mut target: Option<String> = None;
-    let mut assume_yes = false;
-    let mut staged = false;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
+/// Only an explicit snapshot ref may be paired with an expected object ID.
+/// The caller's ID is a comparison value, never a revision passed to Git.
+fn parse_restore_args(args: &[String]) -> Result<(&Path, RestoreOpts<'_>), String> {
+    let mut repo = None;
+    let mut opts = RestoreOpts::default();
+    let mut dry_run = false;
+    let mut json = false;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
             "--repo" => {
-                i += 1;
-                let v = args.get(i).ok_or("`--repo` requires a value")?;
-                repo = Some(PathBuf::from(v));
+                let path = args
+                    .next()
+                    .filter(|p| !p.is_empty() && !p.starts_with('-'))
+                    .ok_or("`--repo` requires a path (prefix a leading dash with ./)")?;
+                if repo.replace(Path::new(path)).is_some() {
+                    return Err("specify `--repo` only once".into());
+                }
             }
-            "--yes" | "-y" => assume_yes = true,
-            "--staged" => staged = true,
+            "--receipt" => {
+                let file = args
+                    .next()
+                    .filter(|p| !p.is_empty() && !p.starts_with('-'))
+                    .ok_or("`--receipt` requires a file (prefix a leading dash with ./)")?;
+                if opts.receipt.replace(Path::new(file)).is_some() {
+                    return Err("specify `--receipt` only once".into());
+                }
+            }
+            "--apply" if !opts.apply_json => opts.apply_json = true,
+            "--with-plan-id" if !opts.with_plan_id => opts.with_plan_id = true,
+            "--expect-plan" => {
+                if opts.expect_plan.is_some() {
+                    return Err("specify `--expect-plan` only once".into());
+                }
+                let id = args.next().ok_or("`--expect-plan` requires a plan ID")?;
+                if id.len() != 64
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                {
+                    return Err("`--expect-plan` requires a lowercase 64-digit hex plan ID".into());
+                }
+                opts.expect_plan = Some(id);
+            }
+            "--expect-oid" => {
+                if opts.expect_oid.is_some() {
+                    return Err("specify `--expect-oid` only once".into());
+                }
+                let oid = args.next().ok_or("`--expect-oid` requires a value")?;
+                if !matches!(oid.len(), 40 | 64)
+                    || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+                    || oid.bytes().all(|b| b == b'0')
+                {
+                    return Err(
+                        "`--expect-oid` requires a full nonzero SHA-1 or SHA-256 object ID".into(),
+                    );
+                }
+                opts.expect_oid = Some(oid);
+            }
+            "--yes" | "-y" => opts.assume_yes = true,
+            "--staged" if opts.mode != RestoreMode::IndexOnly => opts.mode = RestoreMode::Staged,
+            "--index-only" if opts.mode != RestoreMode::Staged => {
+                opts.mode = RestoreMode::IndexOnly
+            }
+            "--staged" | "--index-only" => return Err("incompatible restore modes".into()),
+            "--dry-run" => dry_run = true,
+            "--verbose" if !opts.verbose => opts.verbose = true,
+            "--json" => json = true,
             flag if flag.starts_with('-') && flag != "-" => {
                 return Err(format!("unknown flag `{flag}` for `snapshots restore`"));
             }
             other => {
-                if target.is_some() {
+                if opts.target_ref.replace(other).is_some() {
                     return Err(format!(
                         "unexpected extra argument `{other}` (at most one snapshot ref)"
                     ));
                 }
-                target = Some(other.to_string());
             }
         }
-        i += 1;
     }
-    Ok((repo.unwrap_or_else(|| PathBuf::from(".")), target, assume_yes, staged))
+    if opts.receipt.is_some() {
+        if opts.target_ref.is_some() || opts.expect_oid.is_some() || opts.assume_yes {
+            return Err("`--receipt` cannot be combined with a ref, --expect-oid or --yes".into());
+        }
+        if !json || dry_run == opts.apply_json || (opts.apply_json && opts.expect_plan.is_none()) {
+            return Err(
+                "`--receipt` requires --dry-run --json or --apply --json --expect-plan <id>".into(),
+            );
+        }
+        opts.with_plan_id |= dry_run;
+    }
+    if opts.expect_oid.is_some() && opts.target_ref.is_none() {
+        return Err("`--expect-oid` requires an explicit snapshot ref".into());
+    }
+    if opts.with_plan_id && !(dry_run && json) {
+        return Err("`--with-plan-id` requires --dry-run --json".into());
+    }
+    if opts.expect_plan.is_some() && !opts.apply_json {
+        return Err("`--expect-plan` requires --apply --json".into());
+    }
+    if opts.verbose && json {
+        return Err("choose either --verbose or --json".into());
+    }
+    if opts.apply_json {
+        if dry_run || !json || (opts.expect_oid.is_none() && opts.receipt.is_none()) {
+            return Err(
+                "`--apply` requires --json, a ref and --expect-oid, without --dry-run".into(),
+            );
+        }
+    } else {
+        opts.preview = match (dry_run, json) {
+            (true, true) => Some(Preview::Json),
+            (true, false) => Some(Preview::Text),
+            (false, false) => None,
+            (false, true) => {
+                return Err("`--json` requires `--dry-run` or a pinned `--apply`".into())
+            }
+        };
+    }
+    Ok((repo.unwrap_or(Path::new(".")), opts))
 }
 
 fn snapshots_restore_cmd(args: &[String]) -> ! {
-    let (repo, target, assume_yes, staged) = match parse_restore_args(args) {
+    let (repo, opts) = match parse_restore_args(args) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("agentic-git: snapshots restore: {e}");
@@ -239,40 +418,70 @@ fn snapshots_restore_cmd(args: &[String]) -> ! {
         }
     };
     let git = super::resolve_real_git();
-    let opts = super::snapshot::RestoreOpts {
-        target_ref: target.as_deref(),
-        assume_yes,
-        staged,
-        agent: "",
-    };
-    match super::snapshot::restore_snapshot(&git, &repo, &opts) {
+    match super::snapshot::restore_snapshot(&git, repo, &opts) {
         Ok(o) => {
-            print_restore_outcome(&o);
+            let brief = !opts.verbose && output::stdout();
+            match opts.preview {
+                Some(Preview::Text) if brief => compact::restore(&o, true),
+                Some(Preview::Text) => o.print_preview(),
+                Some(Preview::Json) => println!("{}", o.json(true)),
+                None if opts.apply_json => println!("{}", o.json(false)),
+                None if brief => compact::restore(&o, false),
+                None => print_restore_outcome(&o),
+            }
             std::process::exit(0);
         }
-        Err(e) => std::process::exit(print_restore_error(&e)),
+        Err(super::snapshot::RestoreError::PlanChanged)
+            if opts.expect_plan.is_some() || opts.with_plan_id =>
+        {
+            eprintln!("Restore plan changed. Preview again with --dry-run --json --with-plan-id.");
+            std::process::exit(1);
+        }
+        Err(e) => {
+            if !opts.verbose
+                && !opts.apply_json
+                && opts.preview != Some(Preview::Json)
+                && output::stderr()
+            {
+                if let Some(code) = compact::restore_error(&e) {
+                    std::process::exit(code);
+                }
+            }
+            std::process::exit(print_restore_error(&e))
+        }
     }
 }
 
 fn print_restore_outcome(o: &super::snapshot::RestoreOutcome) {
-    if o.already_current {
+    if o.mode == RestoreMode::IndexOnly {
         println!(
-            "Working tree already matches {} \u{2014} nothing to restore.",
-            o.restored_from
+            "Restored index only ({} paths). Working tree unchanged.",
+            o.paths.len()
         );
         return;
     }
-    let staging = if o.staged {
+    if o.paths.is_empty() {
+        println!(
+            "Working tree already matches {} \u{2014} nothing to restore.",
+            o.row.refname
+        );
+        return;
+    }
+    let staging = if o.mode == RestoreMode::Staged {
         "left staged in the index"
     } else {
-        "left unstaged (working tree only)"
+        "restored to working tree only (index unchanged)"
     };
-    println!("Restored {} path(s) from {}", o.paths_written, o.restored_from);
-    if !o.when.is_empty() {
-        println!("  snapshot taken {} (before a `{}` operation)", o.when, o.op);
+    println!("Restored {} path(s) from {}", o.paths.len(), o.row.refname);
+    if !o.row.when.is_empty() {
+        println!(
+            "  snapshot taken {} (before a `{}` operation)",
+            o.row.when, o.row.op
+        );
     }
     println!("  files created after the snapshot were left untouched; changes {staging}");
-    if let Some(pre) = &o.pre_restore_ref {
+    if let Some(saved) = &o.pre_restore {
+        let pre = &saved.refname;
         println!("  \u{21a9} your pre-restore state was saved \u{2014} undo with:");
         println!("      agentic-git snapshots restore {pre}");
     }
@@ -296,6 +505,17 @@ fn print_restore_error(e: &super::snapshot::RestoreError) -> i32 {
         }
         NoSuchSnapshot(r) => {
             eprintln!("agentic-git: snapshots restore: no such snapshot `{r}`");
+            1
+        }
+        PlanChanged => {
+            eprintln!("Worktree changed since preview. Run agentic-git recover again.");
+            1
+        }
+        OidMismatch { expected, actual } => {
+            eprintln!(
+                "agentic-git: snapshots restore: snapshot OID mismatch (expected {expected}, found {actual}). \
+                 Run `agentic-git snapshots list --json` and review the snapshot again."
+            );
             1
         }
         Ambiguous(rows) => {
@@ -332,6 +552,15 @@ struct RunArgs {
     branch: Option<String>,
     base: Option<String>,
     cmd: Vec<String>,
+    protect_drafts: bool,
+    retry_from: Option<PathBuf>,
+    expect_head: Option<String>,
+    retry_once: Option<String>,
+    expect_tree: Option<String>,
+    after_repair: Option<String>,
+    checkpoint: bool,
+    checkpoint_file: Option<PathBuf>,
+    no_summary: bool,
 }
 
 fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
@@ -344,12 +573,60 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
                 if out.cmd.is_empty() {
                     return Err("`run` requires a command after `--`".to_string());
                 }
+                if out.retry_from.is_some() || out.expect_head.is_some() {
+                    if !out.protect_drafts || out.retry_from.is_none() || out.expect_head.is_none()
+                    {
+                        return Err("retry requires --protect-drafts --retry-from <file> --expect-head <oid>".into());
+                    }
+                    if out.base.is_some() {
+                        return Err("--base cannot be used on a retry".into());
+                    }
+                }
+                dispatch::validate(&out, &args[..i])?;
                 return Ok(out);
             }
+            "--retry-once" | "--expect-tree" | "--after-repair" => {
+                let key = args[i].as_str();
+                i += 1;
+                dispatch::option(&mut out, key, args.get(i))?;
+            }
+            "--no-summary" => out.no_summary = true,
+            "--protect-drafts" if !out.protect_drafts => out.protect_drafts = true,
+            "--protect-drafts" => return Err("duplicate --protect-drafts".into()),
+            "--retry-from" if out.retry_from.is_none() => {
+                i += 1;
+                let file = args
+                    .get(i)
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    .ok_or("--retry-from requires the original checkpoint file")?;
+                out.retry_from = Some(PathBuf::from(file));
+            }
+            "--retry-from" => return Err("duplicate --retry-from".into()),
+            "--expect-head" if out.expect_head.is_none() => {
+                i += 1;
+                let head = args
+                    .get(i)
+                    .filter(|s| drafts::Retry::valid_head(s))
+                    .ok_or("--expect-head requires a full commit ID")?;
+                out.expect_head = Some(head.to_ascii_lowercase());
+            }
+            "--expect-head" => return Err("duplicate --expect-head".into()),
+            "--checkpoint" if !out.checkpoint => out.checkpoint = true,
+            "--checkpoint" => return Err("duplicate --checkpoint".into()),
+            "--checkpoint-file" if out.checkpoint_file.is_none() => {
+                i += 1;
+                let file = args
+                    .get(i)
+                    .filter(|v| !v.is_empty() && !v.starts_with('-'))
+                    .ok_or("--checkpoint-file requires a new path")?;
+                out.checkpoint_file = Some(PathBuf::from(file));
+            }
+            "--checkpoint-file" => return Err("duplicate --checkpoint-file".into()),
             "--agent" => {
                 i += 1;
                 out.agent = Some(
                     args.get(i)
+                        .filter(|v| !v.starts_with("--"))
                         .ok_or("`--agent` requires a value")?
                         .to_string(),
                 );
@@ -358,13 +635,19 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
                 i += 1;
                 out.branch = Some(
                     args.get(i)
+                        .filter(|v| !v.starts_with("--"))
                         .ok_or("`--branch` requires a value")?
                         .to_string(),
                 );
             }
             "--base" => {
                 i += 1;
-                out.base = Some(args.get(i).ok_or("`--base` requires a value")?.to_string());
+                out.base = Some(
+                    args.get(i)
+                        .filter(|v| !v.starts_with("--"))
+                        .ok_or("`--base` requires a value")?
+                        .to_string(),
+                );
             }
             other => return Err(format!("unknown flag `{other}` for `run`")),
         }
@@ -435,6 +718,16 @@ fn hex_lower(bytes: &[u8]) -> String {
     s
 }
 
+fn valid_branch_path(branch: &str) -> bool {
+    // A branch becomes a relative filesystem path before Git validates the
+    // ref. Reject path traversal before creating any of its parent directories.
+    !(branch.is_empty()
+        || branch
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+        || branch.contains(['\\', ':']))
+}
+
 fn default_branch(agent: &str) -> String {
     format!(
         "agent/{agent}/{}",
@@ -461,9 +754,9 @@ fn resolve_home() -> PathBuf {
 /// key (iff missing). A key that can't be written is a hard error — a
 /// guarded session without a signable binding must not silently degrade.
 fn provision_home(home: &Path) -> Result<(), String> {
-    for d in ["bin", "runtime", "worktrees", "hooks"] {
-        let p = home.join(d);
-        std::fs::create_dir_all(&p).map_err(|e| format!("create {}: {e}", p.display()))?;
+    std::fs::create_dir_all(home).map_err(|e| format!("create {home:?}: {e}"))?;
+    for d in ["bin", "runtime", "worktrees", "hooks", "locks"] {
+        install::directory(&home.join(d))?;
     }
     integrity_core::ensure_key(home)
 }
@@ -588,53 +881,59 @@ fn check_reuse(
     requested_worktree: &Path,
     source_repo: &Path,
     git: &str,
+    mode: marker::Mode,
 ) -> Option<Result<(), String>> {
     let dir = home.join("runtime").join(agent);
-    let content = std::fs::read_to_string(dir.join("binding.json")).ok()?;
-    let existing: serde_json::Value = serde_json::from_str(&content).ok()?;
+    let existing = match marker::signed_binding(home, agent) {
+        Ok(doc) => doc?,
+        Err(reason) => return Some(Err(reason)),
+    };
 
-    let remedy = format!(
-        "stale binding at {} — remove it, and if the worktree still exists remove it too \
-         (`git worktree remove <path>`), then re-run",
-        dir.display()
-    );
-    let eb_branch = existing["branch"].as_str().unwrap_or_default();
-    let eb_worktree = existing["worktree"].as_str().unwrap_or_default();
-    let eb_source = existing["source_repo"].as_str().unwrap_or_default();
+    let eb_branch = existing.branch.as_deref().unwrap_or_default();
+    let eb_worktree = existing.worktree.as_deref().unwrap_or_default();
+    let eb_source = existing.source_repo.as_deref().unwrap_or_default();
 
     if eb_branch != requested_branch {
         return Some(Err(format!(
-            "agent {agent:?} is already bound to branch {eb_branch:?}, which does not match the \
-             requested branch {requested_branch:?}; {remedy}"
+            "{agent} is assigned to branch {eb_branch:?}. Use a different --agent for a new branch."
         )));
     }
     let requested_worktree_str = requested_worktree.to_string_lossy();
     if eb_worktree != requested_worktree_str {
         return Some(Err(format!(
-            "agent {agent:?} is already bound to worktree {eb_worktree:?}, which does not match \
-             the requested worktree {requested_worktree_str:?}; {remedy}"
+            "{agent} is assigned to another worktree. Use a different --agent."
         )));
     }
     if canonical_or_lexical(Path::new(eb_source)) != canonical_or_lexical(source_repo) {
         return Some(Err(format!(
-            "agent {agent:?}'s binding names a different source_repo ({eb_source:?}) than the \
-             current repo ({}); {remedy}",
-            source_repo.display()
+            "{agent} belongs to another source_repo. Use a different --agent."
         )));
     }
     if !requested_worktree.exists() {
         return Some(Err(format!(
-            "agent {agent:?}'s bound worktree no longer exists on disk ({requested_worktree_str}); \
-             {remedy}"
+            "{agent} worktree missing. Ask the session owner to check {dir:?}."
         )));
+    }
+    // A stopped repair may have published just one of several files. Never
+    // launch a new task into an unfinished transaction, even via plain run.
+    if matches!(mode, marker::Mode::Reuse) {
+        if let Err(reason) = drafts::repair::idle(git, requested_worktree) {
+            return Some(Err(format!("{reason}. Resolve the pending draft repair before launch.")));
+        }
     }
     let wt_common = git_common_dir(git, requested_worktree);
     let repo_common = git_common_dir(git, source_repo);
     match (wt_common, repo_common) {
-        (Some(a), Some(b)) if a == b => Some(Ok(())),
+        (Some(a), Some(b)) if a == b => Some(marker::ensure(
+            git,
+            requested_worktree,
+            requested_branch,
+            agent,
+            existing.issued_at.as_deref().unwrap_or_default(),
+            mode,
+        )),
         _ => Some(Err(format!(
-            "agent {agent:?}'s bound worktree does not resolve back into this repo's gitdir \
-             (ownership check failed); {remedy}"
+            "Cannot verify {agent} worktree ownership. Ask the session owner to check {dir:?}."
         ))),
     }
 }
@@ -646,38 +945,6 @@ const HOOK_REFERENCE_TRANSACTION: &str = include_str!("../assets/hooks/reference
 #[cfg(windows)]
 const HOOK_PREPARE_COMMIT_MSG_PS1: &str =
     include_str!("../assets/hooks/prepare-commit-msg.ps1");
-
-fn write_hook(path: &Path, content: &str) -> Result<(), String> {
-    std::fs::write(path, content).map_err(|e| format!("write hook {}: {e}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("chmod hook {}: {e}", path.display()))?;
-    }
-    Ok(())
-}
-
-fn install_hooks(home: &Path) -> Result<PathBuf, String> {
-    // Standalone sessions may share a home with AgEnD. Never write its hooks:
-    // separate paths establish ownership without racing chmod or open files.
-    let hooks_dir = home.join("hooks").join("agentic-git");
-    std::fs::create_dir_all(&hooks_dir).map_err(|e| format!("mkdir hooks: {e}"))?;
-    write_hook(
-        &hooks_dir.join("prepare-commit-msg"),
-        HOOK_PREPARE_COMMIT_MSG,
-    )?;
-    write_hook(
-        &hooks_dir.join("reference-transaction"),
-        HOOK_REFERENCE_TRANSACTION,
-    )?;
-    #[cfg(windows)]
-    write_hook(
-        &hooks_dir.join("prepare-commit-msg.ps1"),
-        HOOK_PREPARE_COMMIT_MSG_PS1,
-    )?;
-    Ok(hooks_dir)
-}
 
 /// Amended step 6: `extensions.worktreeConfig` is a repo-wide switch (must
 /// land in the SHARED config), `core.hooksPath` is set `--worktree`-scoped so
@@ -721,35 +988,6 @@ fn configure_worktree_hooks(git: &str, worktree: &Path, hooks_dir: &Path) -> Res
     Ok(())
 }
 
-// ── Shim wiring (step 7) ────────────────────────────────────────────────
-
-fn ensure_shim_symlink(home: &Path) -> Result<(), String> {
-    let bin_dir = home.join("bin");
-    std::fs::create_dir_all(&bin_dir).map_err(|e| format!("mkdir bin: {e}"))?;
-    let target_name = if cfg!(windows) { "git.exe" } else { "git" };
-    let bin_git = bin_dir.join(target_name);
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-
-    #[cfg(unix)]
-    {
-        if let Ok(existing) = std::fs::read_link(&bin_git) {
-            if existing == exe {
-                return Ok(()); // already correct — idempotent.
-            }
-        }
-        let _ = std::fs::remove_file(&bin_git);
-        std::os::unix::fs::symlink(&exe, &bin_git)
-            .map_err(|e| format!("symlink {}: {e}", bin_git.display()))?;
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows: copy, not symlink (symlinks need elevated privileges by
-        // default). Re-copy unconditionally — cheap, and always correct.
-        std::fs::copy(&exe, &bin_git).map_err(|e| format!("copy to {}: {e}", bin_git.display()))?;
-    }
-    Ok(())
-}
-
 // ── Signal passthrough (best-effort; step 9 "signals forwarded") ───────
 
 /// The terminal delivers SIGINT/SIGTERM to the whole foreground process
@@ -777,74 +1015,76 @@ fn install_signal_passthrough() {
 
 // ── Spawn (step 8) ───────────────────────────────────────────────────────
 
-fn spawn_agent(cmd: &[String], worktree: &Path, home: &Path, agent: &str, real_git: &str) -> i32 {
-    let bin_dir = home.join("bin");
-    let path_env = std::env::var_os("PATH").unwrap_or_default();
-    let new_path_parts: Vec<PathBuf> = std::iter::once(bin_dir)
-        .chain(std::env::split_paths(&path_env))
-        .collect();
-    // Review finding: a home path containing the PATH-list separator (':' on
-    // Unix, ';' on Windows) makes `join_paths` fail. Falling back to the
-    // ORIGINAL PATH would silently launch the agent UNGUARDED (its `git`
-    // resolves to the real binary, bypassing routing/deny/snapshots). Refuse
-    // loudly instead — a guarded session we can't guard is not a session.
-    let new_path: OsString = match std::env::join_paths(new_path_parts) {
-        Ok(p) => p,
-        Err(e) => {
-            let sep = if cfg!(windows) { ';' } else { ':' };
-            eprintln!(
-                "agentic-git: cannot build a guarded PATH — AGENTIC_GIT_HOME '{}' \
-                 contains a path-list separator ('{sep}'), which PATH cannot represent. \
-                 Refusing to launch the agent unguarded. Use a home path without '{sep}'. ({e})",
-                home.display()
-            );
-            return 78; // EX_CONFIG
-        }
-    };
+// Check the actual PATH before any worktree or binding is created. Failure
+// must never fall back to the original PATH and an unguarded native Git.
+fn guarded_path(home: &Path) -> OsString {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let entries = std::iter::once(home.join("bin")).chain(std::env::split_paths(&inherited));
+    std::env::join_paths(entries).unwrap_or_else(|_| {
+        eprintln!("agentic-git: cannot build a guarded PATH. Choose a different AGENTIC_GIT_HOME.");
+        std::process::exit(78);
+    })
+}
 
-    let (prog, rest) = match cmd.split_first() {
-        Some(pair) => pair,
-        None => {
-            eprintln!("agentic-git: run: internal error — empty command");
-            return 2;
-        }
-    };
-
-    install_signal_passthrough();
-
-    let mut child = Command::new(prog);
+fn agent_command(
+    cmd: &[String],
+    worktree: &Path,
+    home: &Path,
+    agent: &str,
+    real_git: &str,
+    cli: &Path,
+    new_path: OsString,
+) -> Command {
+    // parse_run_args requires a nonempty command after the separator.
+    let mut child = Command::new(&cmd[0]);
     child
-        .args(rest)
+        .args(&cmd[1..])
         .current_dir(worktree)
+        .env_remove(drafts::ENABLED)
+        .env_remove("AGENTIC_GIT_CHECKPOINT_REF")
+        .env_remove("AGENTIC_GIT_CHECKPOINT_OID")
         .env("PATH", new_path)
         .env("AGENTIC_GIT_HOME", home)
         .env("AGENTIC_GIT_AGENT", agent)
+        .env(super::RUN_WORKTREE, worktree)
+        .env("AGENTIC_GIT_BIN", cli)
         .env("AGENTIC_GIT_REAL_GIT", real_git);
 
     // #4 Δc: `run` opts standalone sessions INTO the recovery-layer snapshot
     // net by default — but never override an explicit user setting (either
     // env name): `AGENTIC_GIT_SNAPSHOTS=0|off` must still force-disable
     // inside a run session. `env_compat` checks both the primary AND legacy
-    // name in THIS process's own (inherited) environment, so injecting `=1`
+    // name in THIS process's own (inherited) environment, so injecting `strict`
     // only when it's unset can never clobber a user's `=0`.
     if super::env_compat("AGENTIC_GIT_SNAPSHOTS").is_err() {
-        child.env("AGENTIC_GIT_SNAPSHOTS", "1");
+        child.env("AGENTIC_GIT_SNAPSHOTS", "strict");
     }
+    child
+}
 
-    match child.status() {
-        Ok(status) => {
+fn spawn_agent(mut child: Command) -> Option<i32> {
+    install_signal_passthrough();
+    match child.spawn() {
+        Ok(mut running) => {
+            // A wait error is not proof of a failed spawn. Leave any bounded
+            // request pending instead of issuing a misleading final result.
+            let status = running.wait().unwrap_or_else(|e| {
+                eprintln!("agentic-git: run: cannot confirm agent exit: {e}");
+                std::process::exit(127)
+            });
             #[cfg(unix)]
             {
                 use std::os::unix::process::ExitStatusExt;
                 if let Some(sig) = status.signal() {
-                    return 128 + sig;
+                    return Some(128 + sig);
                 }
             }
-            status.code().unwrap_or(1)
+            Some(status.code().unwrap_or(1))
         }
         Err(e) => {
+            let prog = child.get_program();
             eprintln!("agentic-git: run: failed to spawn agent command {prog:?}: {e}");
-            127
+            None
         }
     }
 }
@@ -861,6 +1101,11 @@ fn run_cmd(raw_args: &[String]) -> ! {
         }
     };
 
+    let job = dispatch::prepare(&parsed).unwrap_or_else(|reason| dispatch::denied(reason));
+    let checkpoint = checkpoint::prepare(&parsed).unwrap_or_else(|reason| {
+        eprintln!("agentic-git: run --checkpoint: {}", output::inline(&reason));
+        std::process::exit(1);
+    });
     let real_git = super::resolve_real_git();
 
     // Step 1: preconditions.
@@ -878,6 +1123,18 @@ fn run_cmd(raw_args: &[String]) -> ! {
         eprintln!("agentic-git: run: {e}");
         std::process::exit(1);
     }
+    // Both PATH and the signed worktree path must remain valid after the
+    // child changes directory. Keep existing absolute binding names intact.
+    let home = if home.is_absolute() {
+        home
+    } else {
+        std::fs::canonicalize(&home).unwrap_or_else(|e| {
+            eprintln!("agentic-git: run: cannot resolve session home: {e}");
+            std::process::exit(1);
+        })
+    };
+
+    let new_path = guarded_path(&home);
 
     // Step 3: identity.
     let agent = parsed.agent.clone().unwrap_or_else(default_agent_name);
@@ -889,18 +1146,32 @@ fn run_cmd(raw_args: &[String]) -> ! {
     // Step 4: worktree (branch/base defaults + Δ4 reuse-or-fresh decision).
     let branch = parsed.branch.clone().unwrap_or_else(|| default_branch(&agent));
     let base = parsed.base.clone().unwrap_or_else(|| "HEAD".to_string());
-    let wt_path = home.join("worktrees").join(&agent).join(&branch);
-
-    let reused = match check_reuse(&home, &agent, &branch, &wt_path, &source_repo, &real_git) {
-        Some(Ok(())) => true,
-        Some(Err(reason)) => {
-            eprintln!("agentic-git: run: {reason}");
+    if !valid_branch_path(&branch) {
+        eprintln!("agentic-git: run: invalid --branch path");
+        std::process::exit(2);
+    }
+    // A runtime binding belongs to this name across every source repository
+    // in the same home. Hold the claim through the entire child lifetime.
+    let claim = session::claim(&home, &agent).unwrap_or_else(|(code, reason)| {
+        super::write_git_event_typed(
+            &home.to_string_lossy(),
+            &agent,
+            "run",
+            "deny",
+            Some(&branch),
+            Some(&reason),
+        );
+        eprintln!("agentic-git: run: {reason}");
+        std::process::exit(code);
+    });
+    // Detect tool and directory collisions before adding a branch, signing a
+    // binding or modifying Git configuration. Tools are shared across repos.
+    let (cli, hooks_dir) = install::prepare(&home, &agent, &branch, parsed.protect_drafts)
+        .unwrap_or_else(|e| {
+            eprintln!("agentic-git: run: {e}");
             std::process::exit(1);
-        }
-        None => false,
-    };
-
-    let issued_at = chrono::Utc::now().to_rfc3339();
+        });
+    let wt_path = home.join("worktrees").join(&agent).join(&branch);
 
     // Serialize the whole worktree-metadata-touching critical section — the
     // `worktree add` (fresh) AND the `git config --worktree` hooks wiring
@@ -909,9 +1180,63 @@ fn run_cmd(raw_args: &[String]) -> ! {
     // .git/worktrees/<other>/commondir`). Held until dropped just before spawn.
     let provision_lock = acquire_provision_lock(&home, &source_repo);
 
+    let reused = match check_reuse(
+        &home,
+        &agent,
+        &branch,
+        &wt_path,
+        &source_repo,
+        &real_git,
+        if job.is_some() {
+            marker::Mode::Inspect
+        } else {
+            marker::Mode::Reuse
+        },
+    ) {
+        Some(Ok(())) => true,
+        Some(Err(reason)) => {
+            eprintln!("agentic-git: run: {reason}");
+            std::process::exit(1);
+        }
+        None => false,
+    };
+
+    // A retry cannot create a new assignment or learn a new baseline from a
+    // damaged worktree. Verify the owner's record while holding the claim.
+    let retry_request = parsed
+        .retry_from
+        .as_deref()
+        .zip(parsed.expect_head.as_deref());
+    let deny_retry = |reason: String| -> ! {
+        super::write_git_event_typed(
+            &home.to_string_lossy(),
+            &agent,
+            "run",
+            "deny",
+            Some(&branch),
+            Some("draft_retry"),
+        );
+        eprintln!(
+            "agentic-git: draft_retry {}. {}",
+            output::inline(&reason),
+            output::text(
+                "Agent not started. Keep the original checkpoint.",
+                "未啟動 Agent。請保留第一次的快照。"
+            )
+        );
+        std::process::exit(drafts::REJECTED);
+    };
+    if retry_request.is_some() && !reused {
+        deny_retry("retry requires an existing assignment".into());
+    }
+    let issued_at = chrono::Utc::now().to_rfc3339();
+
     if !reused {
-        if let Some(parent) = wt_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if let Err(e) = marker::check_tree(&real_git, &source_repo, &base)
+            .and_then(|()| install::checkout_parents(&home, &agent, &branch))
+        {
+            eprintln!("agentic-git: run: {e}");
+            std::process::exit(1);
         }
         let wt_path_str = wt_path.to_string_lossy().into_owned();
         let wt_out = git_bypass_cmd(&real_git)
@@ -932,10 +1257,20 @@ fn run_cmd(raw_args: &[String]) -> ! {
             }
         }
 
-        let _ = std::fs::write(
-            wt_path.join(".agend-managed"),
-            format!("agent={agent}\nleased_at={issued_at}\n"),
-        );
+        if let Err(e) = marker::ensure(
+            &real_git,
+            &wt_path,
+            &branch,
+            &agent,
+            &issued_at,
+            marker::Mode::Create,
+        ) {
+            eprintln!(
+                "agentic-git: run: {e}. Worktree kept at {}",
+                wt_path.display()
+            );
+            std::process::exit(1);
+        }
 
         // Step 5: binding (schema v1) + HMAC sidecar — built through the
         // core-owned typed codec (#26), so the reference writer and the shim
@@ -963,11 +1298,7 @@ fn run_cmd(raw_args: &[String]) -> ! {
             }
         };
         let runtime_dir = home.join("runtime").join(&agent);
-        if let Err(e) = std::fs::create_dir_all(&runtime_dir) {
-            eprintln!("agentic-git: run: mkdir {}: {e}", runtime_dir.display());
-            std::process::exit(1);
-        }
-        if let Err(e) = std::fs::write(runtime_dir.join("binding.json"), &content) {
+        if let Err(e) = marker::create(&runtime_dir.join("binding.json"), content.as_bytes()) {
             eprintln!("agentic-git: run: write binding.json: {e}");
             std::process::exit(1);
         }
@@ -978,20 +1309,13 @@ fn run_cmd(raw_args: &[String]) -> ! {
                 std::process::exit(1);
             }
         };
-        if let Err(e) = std::fs::write(runtime_dir.join("binding.json.sig"), sig) {
+        if let Err(e) = marker::create(&runtime_dir.join("binding.json.sig"), sig.as_bytes()) {
             eprintln!("agentic-git: run: write binding.json.sig: {e}");
             std::process::exit(1);
         }
     }
 
-    // Step 6: hooks — embed + wire, always (idempotent whether fresh or reused).
-    let hooks_dir = match install_hooks(&home) {
-        Ok(path) => path,
-        Err(e) => {
-            eprintln!("agentic-git: run: {e}");
-            std::process::exit(1);
-        }
-    };
+    // Wire only this worktree to the already verified standalone hooks.
     if let Err(e) = configure_worktree_hooks(&real_git, &wt_path, &hooks_dir) {
         eprintln!("agentic-git: run: {e}");
         std::process::exit(1);
@@ -1002,23 +1326,124 @@ fn run_cmd(raw_args: &[String]) -> ! {
     // their whole run.
     drop(provision_lock);
 
-    // Step 7: shim wiring.
-    if let Err(e) = ensure_shim_symlink(&home) {
-        eprintln!("agentic-git: run: {e}");
-        std::process::exit(1);
+    let retry = retry_request.map(|(file, head)| {
+        drafts::Retry::prepare(&real_git, &wt_path, &branch, &agent, file, head)
+            .unwrap_or_else(|reason| deny_retry(reason))
+    });
+
+    // Child shells may reset PATH and sandbox policies may protect Git metadata.
+    // Do not claim a successful launch proves that Git writes are guarded.
+    if Path::new(&parsed.cmd[0])
+        .file_stem()
+        .is_some_and(|name| name == "codex")
+    {
+        eprintln!(
+            r#"agentic-git: Codex may reset PATH or block Git writes. Run "$AGENTIC_GIT_BIN" snapshots doctor --json in the tool shell before editing."#
+        );
     }
+    let mode = match super::env_compat("AGENTIC_GIT_SNAPSHOTS")
+        .as_deref()
+        .map(str::trim)
+    {
+        Err(_) | Ok("strict") => "strict",
+        Ok("1") => "best effort",
+        _ => "off",
+    };
 
     // Step 8: spawn.
-    let code = spawn_agent(&parsed.cmd, &wt_path, &home, &agent, &real_git);
+    let mut child = agent_command(
+        &parsed.cmd,
+        &wt_path,
+        &home,
+        &agent,
+        &real_git,
+        &cli,
+        new_path,
+    );
+    // Persist one claim per job before creating any retry receipt. If the
+    // launcher dies, the owner must inspect this attempt, never recycle it.
+    if let Some(job) = &job {
+        job.reserve(&home, &mut child)
+            .unwrap_or_else(|reason| dispatch::denied(reason));
+    }
+    let protected = checkpoint.and_then(|checkpoint| {
+        // The session claim is held, the assignment is signed and hooks are
+        // installed. Never let the child start without its requested baseline.
+        checkpoint
+            .capture(&real_git, &wt_path, &agent, &mut child)
+            .unwrap_or_else(|reason| {
+                super::write_git_event_typed(
+                    &home.to_string_lossy(),
+                    &agent,
+                    "run --checkpoint",
+                    "deny",
+                    Some(&branch),
+                    Some("checkpoint failed before launch"),
+                );
+                let reason = output::inline(reason.trim());
+                eprintln!("agentic-git: run --checkpoint: agent not started. {reason}");
+                std::process::exit(1);
+            })
+    });
+    drafts::Retry::configure(&mut child, retry.as_ref());
+    if let Some(previous) = &retry {
+        let saved = protected
+            .as_ref()
+            .unwrap_or_else(|| deny_retry("missing retry checkpoint".into()));
+        previous
+            .confirm(&real_git, &wt_path, &branch, &agent, &saved.snapshot)
+            .and_then(|path| {
+                if let Some(job) = &job {
+                    job.confirm(&home, &wt_path, &real_git, &source_repo)
+                        .map_err(str::to_owned)?;
+                }
+                checkpoint::remember(&path, saved)
+            })
+            .unwrap_or_else(|reason| deny_retry(reason));
+    }
+    let guard = protected.map(|saved| drafts::Guard::new(saved.snapshot));
+    let child_exit = spawn_agent(child);
+    let mut code = child_exit.unwrap_or(127);
+    // Keep the session claim through verification. Preserve failures from
+    // the child, and never offer a worktree removal hint on a failed handoff.
+    let rejected = guard
+        .is_some_and(|g| !g.handoff(&real_git, &wt_path, &branch, &home, &agent, retry.as_ref()));
+    if rejected && code == 0 {
+        code = drafts::REJECTED;
+    }
+    if let Some(job) = &job {
+        if let Err(reason) = job.finish(&home, child_exit, !rejected, code) {
+            eprintln!("agentic-git: {} [{reason}]", output::text(
+                "Dispatch result unavailable. Hold further attempts.",
+                "派工結果無法確認。請暫停重試。",
+            ));
+            if code == 0 {
+                code = drafts::REJECTED;
+            }
+        }
+    }
+    drop(claim);
 
-    // Step 9: teardown = keep. Print the session summary regardless of the
-    // child's exit code — the work must outlive the agent.
+    // The playground owns its temporary worktree and provides its own exit message.
+    if parsed.no_summary || rejected {
+        std::process::exit(code);
+    }
+    if output::stderr() {
+        let branch = output::inline(&branch);
+        let dir = output::inline(&wt_path.to_string_lossy());
+        if output::chinese() {
+            eprintln!("工作階段結束（{code}） · {branch}\n保留工作區  {dir}");
+        } else {
+            eprintln!("Session ended (exit {code}) · {branch}\nWorktree kept  {dir}");
+        }
+        std::process::exit(code);
+    }
+    // Keep the full legacy summary for scripts and explicit full output.
     eprintln!(
         "\nagentic-git: session ended (exit {code}).\n  \
          worktree:  {}\n  \
          branch:    {branch}\n  \
-         snapshots: pre-destructive-op safety net is ON by default in `run` sessions \
-         (AGENTIC_GIT_SNAPSHOTS=0 to disable; `agentic-git snapshots list/prune` to inspect)\n  \
+         snapshots: configured {mode} for commands reaching the shim (inspect with agentic-git snapshots list)\n  \
          re-enter:  cd {} && git status\n  \
          remove:    git -C {} worktree remove {} && rm -rf {}",
         wt_path.display(),

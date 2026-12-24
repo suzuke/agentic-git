@@ -1163,6 +1163,15 @@ fn restore_yes_takes_newest_across_adjacent_ref_buckets_seq0() {
     init_repo(&real_git, &repo);
     let wt = worktree_of(&root, &real_git, &repo, "agent/rbuckets");
 
+    // Mirror the origin trailer on both synthetic snapshots.
+    let admin = setup_git(&real_git, &["rev-parse", "--absolute-git-dir"], &wt);
+    let id = "a".repeat(32);
+    std::fs::write(
+        Path::new(String::from_utf8_lossy(&admin.stdout).trim()).join("agentic-git-worktree-id"),
+        &id,
+    )
+    .unwrap();
+    let message = format!("snapshot\n\nAgentic-Worktree: {id}");
     // ONE clock read; both buckets and the shared committer second derive from
     // it, so the pathological pair is deterministic rather than raced for.
     let base = chrono::Utc::now();
@@ -1181,7 +1190,7 @@ fn restore_yes_takes_newest_across_adjacent_ref_buckets_seq0() {
             .trim()
             .to_string();
         let out = Command::new(&real_git)
-            .args(["commit-tree", &tree, "-m", "snapshot"])
+            .args(["commit-tree", &tree, "-m", &message])
             .current_dir(&wt)
             .env("AGENTIC_GIT_BYPASS", "1")
             .env("AGEND_GIT_BYPASS", "1")
@@ -1380,5 +1389,206 @@ fn restore_cli_recovers_pathspec_magic_filename() {
         "MAGIC CONTENT\n",
         "a file named like pathspec magic must still be recovered literally"
     );
+    cleanup(&root);
+}
+
+#[test]
+fn restore_filters_by_worktree_before_selection_and_rejects_recreated_paths() {
+    let root = tempdir("restore-scope");
+    let git = resolve_setup_real_git();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&git, &repo);
+    let home = root.join("home");
+    let a = dirty_reset_snapshot(&root, &git, &repo, "alpha", "a/work", &home, "alpha only");
+    let foreign = snapshot_refs(&git, &repo).pop().unwrap();
+    let b = root.join("beta");
+    let path = b.to_str().unwrap();
+    setup_git(&git, &["worktree", "add", path, "-b", "b/work"], &repo);
+    std::fs::write(b.join(".agend-managed"), "agent=beta").unwrap();
+    for args in [
+        vec!["snapshots", "restore"],
+        vec!["snapshots", "restore", "--yes"],
+        vec!["snapshots", "restore", &foreign, "--yes", "--staged"],
+    ] {
+        let result = run_cli(&b, &git, &args);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("no matching worktree"));
+        assert_eq!(std::fs::read(b.join("README.md")).unwrap(), b"hello\n");
+        assert_eq!(
+            std::fs::read(b.join(".agend-managed")).unwrap(),
+            b"agent=beta"
+        );
+    }
+    write_binding(&home, "beta", "b/work", &b);
+    let source = format!("--source={foreign}");
+    let short = foreign.strip_prefix("refs/").unwrap();
+    for command in [
+        vec!["restore", &source, "--", ":/"],
+        vec!["restore", "-s", short, "--staged", "--", "README.md"],
+        vec!["reset", "--hard", &foreign],
+    ] {
+        let out = run_shim(
+            &b,
+            &home,
+            "beta",
+            &git,
+            &[("AGENTIC_GIT_SNAPSHOTS", "strict")],
+            &command,
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("verify the source worktree"));
+        assert_eq!(std::fs::read(b.join("README.md")).unwrap(), b"hello\n");
+        assert!(setup_git(&git, &["diff", "--cached", "--name-only"], &b)
+            .stdout
+            .is_empty());
+    }
+    std::fs::write(b.join("README.md"), "beta only").unwrap();
+    let reset = run_shim(
+        &repo,
+        &home,
+        "beta",
+        &git,
+        &[("AGENTIC_GIT_SNAPSHOTS", "strict")],
+        &["reset", "--hard"],
+    );
+    assert!(reset.status.success());
+    let refs = snapshot_refs(&git, &repo);
+    assert_eq!(refs.len(), 2);
+    let local = refs.iter().find(|r| **r != foreign).unwrap();
+    assert!(
+        setup_git(&git, &["ls-tree", local, "--", ".agend-managed"], &b)
+            .stdout
+            .is_empty()
+    );
+    for (wt, expected) in [(&a, "alpha only"), (&b, "beta only")] {
+        assert!(run_cli(wt, &git, &["snapshots", "restore"])
+            .status
+            .success());
+        assert_eq!(
+            std::fs::read_to_string(wt.join("README.md")).unwrap(),
+            expected
+        );
+    }
+    setup_git(&git, &["worktree", "remove", "--force", path], &repo);
+    setup_git(&git, &["worktree", "add", path, "b/work"], &repo);
+    assert!(!run_cli(&b, &git, &["snapshots", "restore", local])
+        .status
+        .success());
+    assert_eq!(std::fs::read(b.join("README.md")).unwrap(), b"hello\n");
+    cleanup(&root);
+}
+
+#[test]
+fn preview_and_default_restore_preserve_staged_content_and_reject_legacy() {
+    let root = tempdir("preview");
+    let git = resolve_setup_real_git();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&git, &repo);
+    let wt = dirty_reset_snapshot(
+        &root,
+        &git,
+        &repo,
+        "alpha",
+        "a/work",
+        &root.join("home"),
+        "lost",
+    );
+    let legacy = "refs/agentic-git/snapshots/alpha/20261010T100000Z-0-reset";
+    setup_git(&git, &["update-ref", legacy, "HEAD"], &wt);
+    assert!(!run_cli(&wt, &git, &["snapshots", "restore", legacy])
+        .status
+        .success());
+    std::fs::write(wt.join("README.md"), "staged").unwrap();
+    setup_git(&git, &["add", "README.md"], &wt);
+    std::fs::write(wt.join("README.md"), "local").unwrap();
+    let refs = snapshot_refs(&git, &repo);
+    let preview = run_cli(&wt, &git, &["snapshots", "restore", "--dry-run"]);
+    assert!(preview.status.success());
+    assert!(String::from_utf8_lossy(&preview.stdout).contains("README.md"));
+    assert_eq!(snapshot_refs(&git, &repo), refs);
+    assert_eq!(std::fs::read(wt.join("README.md")).unwrap(), b"local");
+    assert!(run_cli(&wt, &git, &["snapshots", "restore"])
+        .status
+        .success());
+    assert_eq!(std::fs::read(wt.join("README.md")).unwrap(), b"lost");
+    assert_eq!(
+        setup_git(&git, &["show", ":README.md"], &wt).stdout,
+        b"staged"
+    );
+    cleanup(&root);
+}
+
+#[test]
+fn strict_stops_before_loss_if_snapshot_fails_or_clean_includes_ignored_files() {
+    let root = tempdir("strict");
+    let git = resolve_setup_real_git();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&git, &repo);
+    let wt = worktree_of(&root, &git, &repo, "a/work");
+    let home = root.join("home");
+    write_binding(&home, "alpha", "a/work", &wt);
+    std::fs::write(wt.join("README.md"), "important").unwrap();
+    std::fs::write(wt.join(".gitignore"), "local.log\n").unwrap();
+    std::fs::write(wt.join("local.log"), "important").unwrap();
+    for args in [["reset", "--hard"], ["clean", "-fdx"], ["clean", "-fX"]] {
+        let out = run_shim(
+            &repo,
+            &home,
+            "alpha",
+            &git,
+            &[
+                ("AGENTIC_GIT_SNAPSHOTS", "strict"),
+                ("TMPDIR", root.join("missing").to_str().unwrap()),
+            ],
+            &args,
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("refusing"));
+    }
+    assert_eq!(std::fs::read(wt.join("README.md")).unwrap(), b"important");
+    assert_eq!(std::fs::read(wt.join("local.log")).unwrap(), b"important");
+    cleanup(&root);
+}
+
+#[test]
+fn restore_from_subdirectory_keeps_symlinks_and_rejects_external_git_location() {
+    let root = tempdir("restore-symlink");
+    let git = resolve_setup_real_git();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&git, &repo);
+    let wt = worktree_of(&root, &git, &repo, "a/work");
+    let home = root.join("home");
+    write_binding(&home, "alpha", "a/work", &wt);
+    let link = wt.join("pointer");
+    std::os::unix::fs::symlink("README.md", &link).unwrap();
+    let out = run_shim(
+        &repo,
+        &home,
+        "alpha",
+        &git,
+        &[("AGENTIC_GIT_SNAPSHOTS", "strict")],
+        &["clean", "-fd"],
+    );
+    assert!(out.status.success());
+    assert!(!link.exists());
+    let result = Command::new(env!("CARGO_BIN_EXE_agentic-git"))
+        .args(["snapshots", "restore"])
+        .current_dir(&wt)
+        .env("GIT_WORK_TREE", &repo)
+        .env("AGENTIC_GIT_REAL_GIT", &git)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(!repo.join("pointer").exists());
+    let sub = wt.join("subdir");
+    std::fs::create_dir(&sub).unwrap();
+    assert!(run_cli(&sub, &git, &["snapshots", "restore"])
+        .status
+        .success());
+    assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("README.md"));
     cleanup(&root);
 }

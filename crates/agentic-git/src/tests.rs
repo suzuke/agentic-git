@@ -178,6 +178,99 @@ fn bound_binding(branch: &str, worktree: &str) -> Binding {
     }
 }
 
+#[test]
+fn bound_branch_argv_cannot_change_head_or_create_branches() {
+    let binding = bound_binding("alpha/work", "/wt");
+    let cases = [
+        "checkout -q other",
+        "checkout --quiet other",
+        "checkout -qf other",
+        "checkout --conflict merge other",
+        "checkout --no-guess other",
+        "checkout --ignore-other-worktrees other",
+        "checkout --detach alpha/work",
+        "checkout --det alpha/work",
+        "checkout -qd",
+        "checkout other --",
+        "checkout other --pathspec-from-file=list",
+        "checkout --pathspec-from-file -- other",
+        "checkout -",
+        "checkout -b tmp",
+        "checkout -qbtmp",
+        "checkout -B other",
+        "checkout --orphan other",
+        "checkout --track origin/other",
+        "switch -- other",
+        "switch --quiet other",
+        "switch -qf other",
+        "switch -",
+        "switch --detach",
+        "switch -c tmp",
+        "switch -Cother",
+        "switch --force-create=alpha/work",
+        "switch --orphan other",
+        "switch --discard-changes other",
+        "switch -q alpha/work --detach",
+        "-C /wt -c advice.detachedHead=false switch -q other",
+    ];
+    for case in cases {
+        let args: Vec<_> = case.split_whitespace().map(String::from).collect();
+        let result = classify_argv(&args, &binding, false, false, true);
+        assert!(
+            matches!(&result, Action::Deny(r) if r.contains("cross-branch")),
+            "{case} returned {result:?}"
+        );
+    }
+}
+
+#[test]
+fn incomplete_binding_does_not_authorize_branch_changes() {
+    let mut binding = bound_binding("alpha/work", "/wt");
+    binding.branch = None;
+    assert!(matches!(
+        classify_argv(&s(&["switch", "-q", "other"]), &binding, false, false, true),
+        Action::Deny(_)
+    ));
+    assert_eq!(
+        classify_argv(
+            &s(&["checkout", "--", "file"]),
+            &binding,
+            false,
+            false,
+            true
+        ),
+        Action::ChdirPass("/wt".to_owned())
+    );
+}
+
+#[test]
+fn bound_branch_argv_keeps_path_restore_and_own_branch_operations() {
+    let binding = bound_binding("alpha/work", "/wt");
+    for case in [
+        "checkout",
+        "checkout -- sample",
+        "checkout --quiet -- sample",
+        "checkout other -- sample",
+        "checkout -q refs/agentic-git/snapshots/alpha/test -- .",
+        "checkout --theirs -- -B",
+        "checkout -q --pathspec-from-file=paths",
+        "checkout --pathspec-from-file paths --pathspec-file-nul",
+        "checkout -q alpha/work --",
+        "switch -- alpha/work",
+        "switch --discard-changes alpha/work",
+        "switch -qf alpha/work",
+        "switch --conflict=merge alpha/work",
+        "-C /wt checkout -q alpha/work",
+    ] {
+        let args: Vec<_> = case.split_whitespace().map(String::from).collect();
+        assert_eq!(
+            classify_argv(&args, &binding, false, false, true),
+            Action::ChdirPass("/wt".to_owned()),
+            "{case}"
+        );
+    }
+}
+
 // ── #1511: index-mutating plumbing folded into the mutating arm ──
 
 /// Unbound `read-tree` (the bug shape: `git read-tree -m <base> a b` from a
@@ -300,6 +393,9 @@ fn merge_tree_not_caught_by_1511() {
 #[test]
 fn fu1511_mutating_plumbing_forms_unbound_denied() {
     let cases: &[&[&str]] = &[
+        &["restore", "--worktree", "file.rs"],
+        &["restore", "--", "file.rs"],
+        &["restore", "-qSW", "--", "file.rs"],
         &["restore", "--staged", "file.rs"],
         &["restore", "-S", "file.rs"],
         &["restore", "--staged", "--worktree", "file.rs"], // both → has --staged
@@ -319,9 +415,7 @@ fn fu1511_mutating_plumbing_forms_unbound_denied() {
     }
 }
 
-/// The READ / working-tree forms must NOT be over-denied (the operator's
-/// "don't block bare restore" + don't break read-only `symbolic-ref`):
-/// they fall through to `unbound → Passthrough` like any read-only command.
+/// Preserve standalone operator restores and read-only symbolic-ref queries.
 #[test]
 fn fu1511_readonly_and_worktree_forms_not_overdenied() {
     let cases: &[&[&str]] = &[
@@ -332,7 +426,8 @@ fn fu1511_readonly_and_worktree_forms_not_overdenied() {
     ];
     for argv in cases {
         let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        let action = classify(argv[0], &args, &Binding::default(), false, false, true);
+        let agent = argv[0] == "symbolic-ref";
+        let action = classify(argv[0], &args, &Binding::default(), false, false, agent);
         assert_eq!(
             action,
             Action::Passthrough,
@@ -4421,16 +4516,29 @@ fn binding_golden_fixtures_decode_26() {
     let agend = include_str!("../tests/fixtures/binding-agend-v1.json");
     let run = include_str!("../tests/fixtures/binding-run-v1.json");
     let cases = [
-        ("agend", agend, "/tmp/golden/worktree", "t-20260719-golden-agend", "feat/26-golden-agend"),
-        ("run", run, "/tmp/golden/run-worktree", "run-session-1789000000", "feat/26-golden-run"),
+        (
+            "claude-golden",
+            agend,
+            "/tmp/golden/worktree",
+            "t-20260719-golden-agend",
+            "feat/26-golden-agend",
+        ),
+        (
+            "run-golden",
+            run,
+            "/tmp/golden/run-worktree",
+            "run-session-1789000000",
+            "feat/26-golden-run",
+        ),
     ];
     for (tag, fixture, wt_placeholder, task_id, branch) in cases {
         let home = home_1651(&format!("golden-{tag}"));
         let wt = home.join("wt");
         std::fs::create_dir_all(&wt).unwrap();
         let body = fixture.replace(wt_placeholder, wt.to_str().unwrap());
-        write_binding_1651(&home, "ag", &body, true);
-        let b = read_binding(home.to_str().unwrap(), "ag");
+        // The runtime directory must name the identity inside the signed body.
+        write_binding_1651(&home, tag, &body, true);
+        let b = read_binding(home.to_str().unwrap(), tag);
         assert!(
             is_bound(&b),
             "#26 golden {tag}: must bind; task_id={:?}",
@@ -4438,6 +4546,8 @@ fn binding_golden_fixtures_decode_26() {
         );
         assert_eq!(b.task_id.as_deref(), Some(task_id), "#26 golden {tag}");
         assert_eq!(b.branch.as_deref(), Some(branch), "#26 golden {tag}");
+        write_binding_1651(&home, "other", &body, true);
+        assert!(!is_bound(&read_binding(home.to_str().unwrap(), "other")));
         std::fs::remove_dir_all(home).ok();
     }
 }
@@ -5018,5 +5128,31 @@ fn real_branch_switch_still_denied_with_existing_text_3479() {
             "existing branch-switch deny sentence must survive verbatim: {r}"
         ),
         other => panic!("real branch switch must stay denied, got {other:?}"),
+    }
+}
+
+#[test]
+fn bound_worktree_inventory_is_read_only() {
+    let binding = bound_binding("feature", "/tmp/work");
+    for args in [
+        vec!["worktree", "list", "--porcelain"],
+        vec!["worktree", "list", "--porcelain", "-z"],
+    ] {
+        assert!(matches!(
+            classify_argv(&s(&args), &binding, false, false, true),
+            Action::ChdirPass(ref dir) if dir == "/tmp/work"
+        ));
+        assert!(matches!(
+            classify_argv(&s(&args), &Binding::default(), false, false, true),
+            Action::Deny(_)
+        ));
+    }
+    for op in ["add", "remove", "prune", "repair", "move", "lock", "unlock"] {
+        for args in [vec!["worktree", op], vec!["worktree", "list", op]] {
+            assert!(matches!(
+                classify_argv(&s(&args), &binding, false, false, true),
+                Action::Deny(_)
+            ));
+        }
     }
 }

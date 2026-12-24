@@ -14,9 +14,9 @@ by `doc_event_disposition_table_matches_code_26`.
 
 ## Env
 
-Primary names are `AGENTIC_GIT_*`; every one has a legacy `AGEND_*` twin
-(`AGEND_GIT_*` for the bypass family) accepted for zero-change agend
-adoption. When both are set the primary wins.
+The nine variables in this table accept the listed legacy names. When
+both names are set, the `AGENTIC_GIT_*` value takes precedence. Use the
+documented primary names for other options.
 
 | Primary | Legacy | Required when | Notes |
 |---|---|---|---|
@@ -51,6 +51,7 @@ orchestrator outside the session. Automatic retention stays repository-wide.
 | --- | --- | --- |
 | `run --checkpoint` | After worktree setup, before starting the child | Child environment |
 | `run --checkpoint-file <path>` | Same, and publishes a new JSON file before launch | Owner file and child environment |
+| `run --protect-drafts` | Captures the working tree and index together before launch | Child environment and, with `--checkpoint-file`, an owner file |
 | `snapshots save --json` | When explicitly invoked, e.g. before a patch | One JSON object on stdout |
 
 The child gets `AGENTIC_GIT_CHECKPOINT_REF` and `AGENTIC_GIT_CHECKPOINT_OID`
@@ -63,7 +64,7 @@ Both JSON forms have the following fields.
 | `ref`, `oid` | Full ref and the full object ID at publication |
 | `who` | Assigned agent, or `noagent` for an operator's explicit save |
 | `op` | `checkpoint` at launch or `save` on request |
-| `index_backup` | `present` with `AGENTIC_GIT_BACKUP_INDEX=1`, otherwise `none` |
+| `index_backup` | `present` for a `run --protect-drafts` launch checkpoint or when `AGENTIC_GIT_BACKUP_INDEX=1` is set. Otherwise `none`. |
 
 Use a fresh owner-controlled path outside checkouts on a filesystem with
 hard links. The launcher may fail after publication. The file identifies

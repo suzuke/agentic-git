@@ -13,6 +13,8 @@ python3 -B demo/verify-recovery.py --agent-only --json
 
 [Agent 非互動驗收](demo/check-agent-session.py) · [雙工作區隔離](demo/multi-agent/README.md) · [AgEnD v2 對照](docs/milestone-1.42.md)
 
+工作區包含 Git 工具、共用契約和稽核紀錄寫入套件。三者可在本機共同建置。[現有發布流程](.github/workflows/release.yml)只處理共用契約與 Git 工具，正式發布前還需確認套件庫能取得相符的 `agentic-audit-append` 版本。
+
 ## 接手已有暫存或草稿的工作區
 
 用本機原始碼建置的版本。調度器在派工時加上 `--protect-drafts`。原先的試用包沒有這個選項。

@@ -443,13 +443,17 @@ protected-ref override, fail-closed) · `.agend-managed` worktree marker.
 
 | Crate | What it is |
 |---|---|
-| `agentic-git` | the shim binary |
-| `agentic-git-core` | the contract surface for **embedders**: `integrity_core` (HMAC sign/verify — link this in your daemon and signer/verifier can never drift) and `protected_refs` |
+| [`agentic-git`](crates/agentic-git) | Git shim, session launcher, and recovery CLI |
+| [`agentic-git-core`](crates/agentic-git-core) | Typed bindings, integrity checks, and protected refs for embedders |
+| [`agentic-audit-append`](crates/agentic-audit-append) | Serialized writes to the shared audit log |
 
 ## Status & roadmap
 
-Alpha. Battle-tested logic (the history in this repo is the battle), fresh
-packaging.
+This preview builds all three crates together. Cargo can verify the archives
+using the local workspace. The [release workflow](.github/workflows/release.yml)
+only handles the core and CLI. Before a registry release, maintainers must
+also arrange for the matching audit crate to be available. See the
+[verification scope](GOALS.md) for open handoff checks.
 
 ### Recovery in 0.3.0-alpha.1
 
@@ -460,11 +464,10 @@ packaging.
 - Recovery writes only selected paths and leaves the index unchanged unless `--staged` is specified. Local worktree changes are snapshotted before recovery. Staged content needs explicit opt-in. Automatic capture excludes arbitrary shell edits. Save explicitly before those edits. Ignored untracked files, nested repositories' file contents, stash entries and the root .agend-managed marker are excluded.
 - Test the installed binary in a disposable repository with `bash demo/worktree-isolation.sh "$(command -v agentic-git)"`.
 
-Known rough edges:
+### Platform and configuration limits
 
-- **Windows is unverified.** The `cfg(windows)` paths (copy-instead-of-symlink
-  wiring, `status()`+exit process replacement, case-insensitive dispatch) have
-  never run in the wild; CI exercises them as an *advisory* (non-blocking) job.
+- **Windows coverage is partial.** The advisory CI job builds the workspace
+  and tests the core crate. Full recovery checks run on macOS and Linux.
 - `policy.toml` covers protected-ref overrides; snapshot TTL / destructive-op
   list are hardcoded defaults + flags — richer config is planned.
 

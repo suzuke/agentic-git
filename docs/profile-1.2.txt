@@ -1,0 +1,10 @@
+old {'status': 18.62, 'rev-parse': 7.97, 'add': 1360.45, 'write-tree': 71.75, 'commit-tree': 2.78, 'for-each-ref': 6.17, 'update-ref': 30.42, 'reset': 84.8}
+new {'status': 20.4, 'rev-parse': 10.06, 'ls-files': 2.76, 'add': 19.85, 'write-tree': 3.76, 'commit-tree': 2.82, 'for-each-ref': 5.22, 'update-ref': 32.49, 'reset': 84.34}
+{'git': 91.54, 'old': 1785.2, 'new': 325.53}
+old {'status': 16.87, 'rev-parse': 7.96, 'add': 1507.62, 'write-tree': 67.67, 'commit-tree': 4.67, 'for-each-ref': 5.6, 'update-ref': 29.42, 'reset': 69.64}
+new {'status': 22.36, 'rev-parse': 9.36, 'ls-files': 3.14, 'add': 23.2, 'write-tree': 3.89, 'commit-tree': 2.72, 'for-each-ref': 6.03, 'update-ref': 28.17, 'reset': 73.98}
+{'git': 93.52, 'old': 1813.45, 'new': 358.74}
+old {'status': 21.72, 'rev-parse': 6.77, 'add': 1400.04, 'write-tree': 80.32, 'commit-tree': 3.11, 'for-each-ref': 8.74, 'update-ref': 27.16, 'reset': 88.75}
+new {'status': 19.42, 'rev-parse': 9.49, 'ls-files': 2.89, 'add': 20.17, 'write-tree': 4.49, 'commit-tree': 2.11, 'for-each-ref': 5.91, 'update-ref': 29.43, 'reset': 80.23}
+{'git': 91.03, 'old': 1808.61, 'new': 320.4}
+median added ms 1717.58 233.99 reduction % 86.38

@@ -27,8 +27,83 @@ adoption. When both are set the primary wins.
 | `AGENTIC_GIT_BYPASS_AGENT` | `AGEND_GIT_BYPASS_AGENT` | optional | scope a bypass to one agent |
 | `AGENTIC_GIT_BYPASS_UNTIL` | `AGEND_GIT_BYPASS_UNTIL` | optional | unix-seconds expiry for a bypass window |
 | `AGENTIC_GIT_ALLOW_CANONICAL_MUTATE` | `AGEND_GIT_ALLOW_CANONICAL_MUTATE` | optional, audited | permit mutating ops in the canonical checkout |
-| `AGENTIC_GIT_SNAPSHOTS` | `AGEND_GIT_SNAPSHOTS` | optional | pre-destructive-op snapshot refs; default off raw / on under `run` |
+| `AGENTIC_GIT_SNAPSHOTS` | `AGEND_GIT_SNAPSHOTS` | optional | raw default off, standalone `run` default `strict` (failure emits `deny` and stops), explicit `1` warns and proceeds |
 | `AGENTIC_GIT_SHIM_DEPTH` | `AGEND_GIT_SHIM_DEPTH` | internal | recursion guard — do not set manually |
+
+## Diagnostics
+
+`run` sets `AGENTIC_GIT_BIN` in the child to the absolute path of the
+launching CLI. Use that path for snapshot commands. It also supplies
+`AGENTIC_GIT_RUN_WORKTREE` as the expected worktree. This is an additional
+check against accidental loss or replacement of session variables. It
+cannot authorize any operation without the signed binding. Existing
+embedders do not need either variable.
+
+Within a session, snapshot saving, listing and recovery check both the signed
+assignment and the resolved Git root. A child cannot select a peer with
+`--repo`. Inventory entries may still identify foreign snapshots. Run
+cross-worktree administration and explicit `snapshots prune` from the
+orchestrator outside the session. Automatic retention stays repository-wide.
+
+### Task checkpoints
+
+| Request | When capture runs | How to identify the version |
+| --- | --- | --- |
+| `run --checkpoint` | After worktree setup, before starting the child | Child environment |
+| `run --checkpoint-file <path>` | Same, and publishes a new JSON file before launch | Owner file and child environment |
+| `snapshots save --json` | When explicitly invoked, e.g. before a patch | One JSON object on stdout |
+
+The child gets `AGENTIC_GIT_CHECKPOINT_REF` and `AGENTIC_GIT_CHECKPOINT_OID`
+only with a launch checkpoint. Ordinary launches remove inherited values.
+Both JSON forms have the following fields.
+
+| Field | Value |
+| --- | --- |
+| `repo` | Absolute worktree root, as a string or `{"bytes_hex":"..."}` for non-UTF-8 paths |
+| `ref`, `oid` | Full ref and the full object ID at publication |
+| `who` | Assigned agent, or `noagent` for an operator's explicit save |
+| `op` | `checkpoint` at launch or `save` on request |
+| `index_backup` | `present` with `AGENTIC_GIT_BACKUP_INDEX=1`, otherwise `none` |
+
+Use a fresh owner-controlled path outside checkouts on a filesystem with
+hard links. The launcher may fail after publication. The file identifies
+the checkpoint only. Check the child exit code separately. Validate `repo`
+against the assignment and pin both `ref` and `oid` during preview and apply.
+Capture includes non-ignored untracked files. Keep other writers paused and
+check `snapshots doctor --json` inside the actual tool shell before editing.
+Explicit capture fails on a disabled mode, a held index lock, or a change
+detected in the HEAD commit, branch or index between capture and publication.
+The two checks allow concurrent readers and do not guarantee an atomic
+view of files. Failure stops the requested launch even when automatic
+snapshots use warning-only mode.
+
+### Restore a task receipt
+
+Pass the original six-field JSON from a save or launch as a regular file
+of at most 64 KiB. Keep it outside the checkout. Symlinks, duplicate or
+unknown keys, and malformed records are rejected. The JSON is unsigned.
+Protect it and the reviewed plan ID in the task owner's storage.
+
+1. Run `snapshots restore --receipt "$file" --dry-run --json` from the
+   assigned checkout, or supply its path independently with `--repo`.
+   Validate the returned version, destination, mode and paths.
+2. Only after approval, pause other writers. Repeat the selection and mode
+   with `--apply --json --expect-plan "$plan_id"` in place of `--dry-run --json`.
+
+Receipt selection checks the worktree, original ref, full OID, operation,
+agent and index backup. It cannot select a different directory or grant
+access. The preview includes the same `plan_id` as an explicit ref and OID
+with `--with-plan-id`. Never add a positional ref, `--expect-oid` or `--yes`.
+When selection fails, stop and check the task record. A completed safety
+backup can remain if a later check stops the restore.
+
+### Diagnostics for managed Git
+
+With piped stderr, a managed Git denial defaults to one English line with
+the reason and a safe next step. `AGENTIC_GIT_OUTPUT=full` requests operator
+diagnostics including override instructions. `compact` selects localized
+terminal messages. Route on the process exit code and structured reports.
+These preferences leave snapshot JSON, event dispositions and signed bindings unchanged.
 
 ## Binding
 
@@ -48,7 +123,7 @@ adoption. When both are set the primary wins.
 | Field | Type | Notes |
 |---|---|---|
 | `version` | int | `1`; **absent = legacy v1** (agend zero-daemon-change); any other value → decode fails closed (`UnsupportedVersion`) and the shim treats the agent as unbound, loudly |
-| `agent` | string? | agent identity |
+| `agent` | string? | when present, the signed identity must match the runtime directory and caller |
 | `task_id` | string? | the bound anchor — present ⇒ bound |
 | `branch` | string? | the branch this binding authorizes work/push on |
 | `worktree` | string? | absolute worktree path; must exist or the binding reads unbound (orphan guard) |
@@ -119,8 +194,17 @@ commit bodies:
 | Grant/expire bypass windows | orchestrator/operator only |
 | Enforce deny/warn routing from events | agent runtime / orchestrator |
 
-`agentic-git run` is the **reference implementation** of the orchestrator
-side, not the only one.
+`agentic-git run` is the reference implementation. In a shared home it
+requires a compatible `bin/git` and standalone hooks in `hooks/agentic-git`.
+Use a dedicated state directory if another program owns these paths.
+Use distinct agent names for simultaneous assignments across repositories.
+
+`run` holds an advisory lock on `locks/agent-<agent>.lock` from before
+provisioning until its direct child exits. A competing launcher exits 75
+and emits a best-effort `deny` event with subcommand `run`. The zero-byte
+file remains for reuse. A custom launcher should serialize the lifetime
+of each assignment as well. The lock only coordinates cooperating launchers.
+It cannot account for surviving descendants if a launcher is forcibly killed.
 
 ## Core crate boundary
 
@@ -134,22 +218,23 @@ side, not the only one.
 ## Minimal generic embed recipe
 
 ```sh
-HOME_DIR=/tmp/agentic-home; AGENT=my-agent
-WT=/tmp/agentic-home/worktrees/my-agent   # any provisioned git worktree
+AGENTIC_GIT_HOME="$HOME/.agentic-git" \
+    agentic-git run --no-summary --agent my-agent --branch feat/x -- your-agent-command
+```
 
-# 1. one-time: state root + integrity key (or call core's ensure_key)
-mkdir -p "$HOME_DIR/runtime/$AGENT"
+For an independent orchestrator, provision the checkout, install the
+shim and hooks, and sign the exact binding bytes before launching the
+agent. Resolve the real Git executable before changing PATH. Start the
+child in the signed checkout with the environment above and check
+`snapshots doctor --json` inside the actual tool shell.
 
-# 2. sign a binding for the worktree (the reference writer does all of this):
-agentic-git run --agent "$AGENT" --branch feat/x -- your-agent-command
-#    …or write binding.json yourself with core's BindingV1 + sign_binding,
-#    install hooks, then launch:
-# 3. launch anything under the seatbelt:
-env AGENTIC_GIT_HOME="$HOME_DIR" \
-    AGENTIC_GIT_AGENT="$AGENT" \
-    AGENTIC_GIT_REAL_GIT="$(command -v git)" \
-    PATH="/path/to/shim-dir:$PATH" \
-    your-agent-command
+```sh
+# The orchestrator has already signed the assignment and installed the shim.
+real_git=$(command -v git) || exit 1
+cd "$assigned_worktree" || exit 1
+env AGENTIC_GIT_HOME="$state_dir" AGENTIC_GIT_AGENT="$agent_name" \
+    AGENTIC_GIT_REAL_GIT="$real_git" AGENTIC_GIT_SNAPSHOTS=strict \
+    PATH="$state_dir/bin:$PATH" your-agent-command
 ```
 
 Version policy: this document freezes v1. Breaking changes to any surface

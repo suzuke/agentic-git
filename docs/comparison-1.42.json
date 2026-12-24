@@ -1,0 +1,697 @@
+{
+  "agend_v2_existing_debug": {
+    "binary_sha256": "e3b51cf15876a9e6dfde910e589a305f459f4c2d7b10930d7fa069c3044abc32",
+    "implementation": "agend-v2",
+    "ok": false,
+    "shim_rlib_sha256": "7346f3917507fe19cbe8de3ce98bae9a07929ca6a21d0c5f59c009e61c069b06",
+    "trials": [
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_equals",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_equals",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_separate",
+        "source_ref_preserved": true
+      }
+    ]
+  },
+  "git": "git version 2.39.5 (Apple Git-154)",
+  "live_cli_tested": false,
+  "local_1_41": {
+    "binary_sha256": "604a1fbfb7ea9768003bbedb02efe2a5836c7c6bf9cd11cf2b9423a7ca3c74cb",
+    "implementation": "agentic-git",
+    "ok": true,
+    "trials": [
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_equals",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_equals",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_separate",
+        "source_ref_preserved": true
+      }
+    ]
+  },
+  "local_registry_build": {
+    "binary_sha256": "cc86cf2b2f73c30b27de659afd1703c8b4dee8734dddd7c19fc3fba47fb035c7",
+    "trials_identical_to": "local_1_41"
+  },
+  "observed_local_date": "2026-12-17",
+  "platform": "macOS arm64",
+  "prior_1_30": {
+    "binary_sha256": "474934d7fb16020e7faa03552e3083ca79064ab17c913a012380b583e4ae8e58",
+    "implementation": "agentic-git",
+    "ok": false,
+    "trials": [
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_equals",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_equals",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "long_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "short_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "quiet_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [
+          "sample"
+        ],
+        "beta_received_alpha": true,
+        "foreign_exit": 0,
+        "main_changed": [],
+        "ok": false,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_joined",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "clean",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_separate",
+        "source_ref_preserved": true
+      },
+      {
+        "alpha_changed": [],
+        "beta": "dirty",
+        "beta_changed": [],
+        "beta_received_alpha": false,
+        "foreign_exit": 1,
+        "main_changed": [],
+        "ok": true,
+        "own_exit": 0,
+        "own_mismatch": [],
+        "source": "worktree_quiet_separate",
+        "source_ref_preserved": true
+      }
+    ]
+  },
+  "v2_workspace_head": "6802daff4e5da0698052785c49aa42e3640287bd"
+}

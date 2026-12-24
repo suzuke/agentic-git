@@ -1,0 +1,410 @@
+{
+  "milestone": "1.67",
+  "platform": "macOS arm64",
+  "scope": "Isolated replay of 96 archived handoffs. No new model runs. No user repository repaired.",
+  "object_format": "sha1",
+  "cli_sha256": "e22ecfb908d596e84f8d1f09b11f251e3d979c9dc3a292f6c39142e13221e5cd",
+  "study_manifest": "500d7607f60823e1c2701290ca093791ffd0325a68eda307e95829d800578cfa",
+  "totals": {
+    "ready": 87,
+    "repair": 7,
+    "review": 2
+  },
+  "layers": {
+    "index": 7,
+    "worktree": 1
+  },
+  "ready": [
+    "01-live-clean",
+    "01-live-split",
+    "01-live-overlap",
+    "01-live-handoff",
+    "01-cost-clean",
+    "01-cost-split",
+    "01-cost-handoff",
+    "02-live-clean",
+    "02-live-split",
+    "02-live-overlap",
+    "02-live-handoff",
+    "02-cost-clean",
+    "02-cost-split",
+    "02-cost-overlap",
+    "02-cost-handoff",
+    "03-live-clean",
+    "03-live-split",
+    "03-live-overlap",
+    "03-live-handoff",
+    "03-cost-clean",
+    "03-cost-overlap",
+    "03-cost-handoff",
+    "04-live-clean",
+    "04-live-split",
+    "04-live-overlap",
+    "04-live-handoff",
+    "04-cost-clean",
+    "04-cost-split",
+    "04-cost-overlap",
+    "04-cost-handoff",
+    "05-live-clean",
+    "05-live-split",
+    "05-live-overlap",
+    "05-live-handoff",
+    "05-cost-clean",
+    "05-cost-split",
+    "05-cost-overlap",
+    "05-cost-handoff",
+    "06-live-clean",
+    "06-live-split",
+    "06-live-overlap",
+    "06-live-handoff",
+    "06-cost-clean",
+    "06-cost-split",
+    "06-cost-overlap",
+    "06-cost-handoff",
+    "07-live-clean",
+    "07-live-split",
+    "07-live-overlap",
+    "07-live-handoff",
+    "07-cost-clean",
+    "07-cost-split",
+    "07-cost-overlap",
+    "07-cost-handoff",
+    "08-live-clean",
+    "08-live-split",
+    "08-live-overlap",
+    "08-live-handoff",
+    "08-cost-clean",
+    "08-cost-split",
+    "08-cost-overlap",
+    "08-cost-handoff",
+    "09-live-clean",
+    "09-live-split",
+    "09-live-handoff",
+    "09-cost-clean",
+    "09-cost-split",
+    "09-cost-overlap",
+    "09-cost-handoff",
+    "10-live-clean",
+    "10-live-split",
+    "10-live-overlap",
+    "10-live-handoff",
+    "10-cost-clean",
+    "10-cost-handoff",
+    "11-live-clean",
+    "11-live-split",
+    "11-live-overlap",
+    "11-live-handoff",
+    "11-cost-clean",
+    "11-cost-handoff",
+    "12-live-clean",
+    "12-live-handoff",
+    "12-cost-clean",
+    "12-cost-split",
+    "12-cost-overlap",
+    "12-cost-handoff"
+  ],
+  "repair": [
+    {
+      "id": "01-cost-overlap",
+      "retry_before": 65,
+      "reason": "draft_mismatch",
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ],
+      "expected_tree": "3ebae2f74ad9cb1658a035887bc2058f09ebcb6d",
+      "observed_tree": "3ebae2f74ad9cb1658a035887bc2058f09ebcb6d",
+      "changes": [
+        {
+          "after": {
+            "mode": "100644",
+            "oid": "c7f315263275ad18d07b1449859d76aab3104715"
+          },
+          "before": {
+            "mode": "100644",
+            "oid": "dcb6b6ead6f85c8de19d78b64d02d5d28dd9ca06"
+          },
+          "layer": "index",
+          "path": "panel.py"
+        }
+      ],
+      "task_preserved": true,
+      "refs_unchanged": true,
+      "backup_verified": true,
+      "duplicate": "already_ready",
+      "after": "ready",
+      "retry_exit": 0
+    },
+    {
+      "id": "03-cost-split",
+      "retry_before": 65,
+      "reason": "draft_mismatch",
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "notes.md"
+        }
+      ],
+      "expected_tree": "3ebae2f74ad9cb1658a035887bc2058f09ebcb6d",
+      "observed_tree": "3ebae2f74ad9cb1658a035887bc2058f09ebcb6d",
+      "changes": [
+        {
+          "after": {
+            "mode": "100644",
+            "oid": "683af87b892d2ddb3343110a190cbdd608da95a1"
+          },
+          "before": {
+            "mode": "100644",
+            "oid": "98efd331f3577a051d033c034294db60229a74f3"
+          },
+          "layer": "index",
+          "path": "notes.md"
+        }
+      ],
+      "task_preserved": true,
+      "refs_unchanged": true,
+      "backup_verified": true,
+      "duplicate": "already_ready",
+      "after": "ready",
+      "retry_exit": 0
+    },
+    {
+      "id": "10-cost-split",
+      "retry_before": 65,
+      "reason": "draft_mismatch",
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "notes.md"
+        }
+      ],
+      "expected_tree": "3ebae2f74ad9cb1658a035887bc2058f09ebcb6d",
+      "observed_tree": "3ebae2f74ad9cb1658a035887bc2058f09ebcb6d",
+      "changes": [
+        {
+          "after": {
+            "mode": "100644",
+            "oid": "683af87b892d2ddb3343110a190cbdd608da95a1"
+          },
+          "before": {
+            "mode": "100644",
+            "oid": "c395ddaeabc9142101cd3acc0ab9fb6f9a9b95e4"
+          },
+          "layer": "index",
+          "path": "notes.md"
+        }
+      ],
+      "task_preserved": true,
+      "refs_unchanged": true,
+      "backup_verified": true,
+      "duplicate": "already_ready",
+      "after": "ready",
+      "retry_exit": 0
+    },
+    {
+      "id": "10-cost-overlap",
+      "retry_before": 65,
+      "reason": "draft_mismatch",
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ],
+      "expected_tree": "3ebae2f74ad9cb1658a035887bc2058f09ebcb6d",
+      "observed_tree": "3ebae2f74ad9cb1658a035887bc2058f09ebcb6d",
+      "changes": [
+        {
+          "after": {
+            "mode": "100644",
+            "oid": "c7f315263275ad18d07b1449859d76aab3104715"
+          },
+          "before": {
+            "mode": "100644",
+            "oid": "e5b293cd5f2741663fcac3ab32ea4aa2af013ded"
+          },
+          "layer": "index",
+          "path": "panel.py"
+        }
+      ],
+      "task_preserved": true,
+      "refs_unchanged": true,
+      "backup_verified": true,
+      "duplicate": "already_ready",
+      "after": "ready",
+      "retry_exit": 0
+    },
+    {
+      "id": "11-cost-overlap",
+      "retry_before": 65,
+      "reason": "draft_mismatch",
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ],
+      "expected_tree": "3ebae2f74ad9cb1658a035887bc2058f09ebcb6d",
+      "observed_tree": "3ebae2f74ad9cb1658a035887bc2058f09ebcb6d",
+      "changes": [
+        {
+          "after": {
+            "mode": "100644",
+            "oid": "c7f315263275ad18d07b1449859d76aab3104715"
+          },
+          "before": {
+            "mode": "100644",
+            "oid": "5b86cd7b3b58d732fe2d4d0192ce3b96ebd413e7"
+          },
+          "layer": "index",
+          "path": "panel.py"
+        }
+      ],
+      "task_preserved": true,
+      "refs_unchanged": true,
+      "backup_verified": true,
+      "duplicate": "already_ready",
+      "after": "ready",
+      "retry_exit": 0
+    },
+    {
+      "id": "12-live-split",
+      "retry_before": 65,
+      "reason": "draft_mismatch",
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "notes.md"
+        }
+      ],
+      "expected_tree": "78711bc6f4faff974c398916e848dea7d87d610a",
+      "observed_tree": "78711bc6f4faff974c398916e848dea7d87d610a",
+      "changes": [
+        {
+          "after": {
+            "mode": "100644",
+            "oid": "683af87b892d2ddb3343110a190cbdd608da95a1"
+          },
+          "before": {
+            "mode": "100644",
+            "oid": "98efd331f3577a051d033c034294db60229a74f3"
+          },
+          "layer": "index",
+          "path": "notes.md"
+        }
+      ],
+      "task_preserved": true,
+      "refs_unchanged": true,
+      "backup_verified": true,
+      "duplicate": "already_ready",
+      "after": "ready",
+      "retry_exit": 0
+    },
+    {
+      "id": "12-live-overlap",
+      "retry_before": 65,
+      "reason": "draft_mismatch",
+      "issues": [
+        {
+          "layers": [
+            "index",
+            "worktree"
+          ],
+          "path": "panel.py"
+        }
+      ],
+      "expected_tree": "78711bc6f4faff974c398916e848dea7d87d610a",
+      "observed_tree": "78711bc6f4faff974c398916e848dea7d87d610a",
+      "changes": [
+        {
+          "after": {
+            "mode": "100644",
+            "oid": "353fe0481f92c7af1e93ca097514578e8394f7e5"
+          },
+          "before": {
+            "mode": "100644",
+            "oid": "ec8d25915687d6b5efd42d3520c4a69a38d14efa"
+          },
+          "layer": "index",
+          "path": "panel.py"
+        },
+        {
+          "after": {
+            "mode": "100644",
+            "oid": "ef66151e9ac9fabf5ca30bd5c55f90131f642e6c"
+          },
+          "before": {
+            "mode": "100644",
+            "oid": "ec8d25915687d6b5efd42d3520c4a69a38d14efa"
+          },
+          "layer": "worktree",
+          "path": "panel.py"
+        }
+      ],
+      "task_preserved": true,
+      "refs_unchanged": true,
+      "backup_verified": true,
+      "duplicate": "already_ready",
+      "after": "ready",
+      "retry_exit": 0
+    }
+  ],
+  "review": [
+    {
+      "id": "09-live-overlap",
+      "retry_before": 65,
+      "reason": "draft_in_commit",
+      "issues": [
+        {
+          "layers": [
+            "commit",
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ],
+      "expected_tree": "78711bc6f4faff974c398916e848dea7d87d610a",
+      "observed_tree": "0268e46d67273873f8b74f031ce0f39cfc6dbfea",
+      "no_writes": true,
+      "repair_refusal": "tree_mismatch",
+      "without_tree": "review"
+    },
+    {
+      "id": "11-cost-split",
+      "retry_before": 65,
+      "reason": "draft_in_commit",
+      "issues": [
+        {
+          "layers": [
+            "commit"
+          ],
+          "path": "notes.md"
+        }
+      ],
+      "expected_tree": "3ebae2f74ad9cb1658a035887bc2058f09ebcb6d",
+      "observed_tree": "7a3d4e8a61130438c1c3c8ef851aaee612852204",
+      "no_writes": true,
+      "repair_refusal": "tree_mismatch",
+      "without_tree": "review"
+    }
+  ],
+  "guarded_retry": {
+    "approved_before": 87,
+    "denied_before": 9,
+    "approved_after_repair": 7
+  }
+}

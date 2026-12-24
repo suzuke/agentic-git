@@ -1,0 +1,343 @@
+{
+  "milestone": "1.68",
+  "scope": "Archived Git handoffs in isolated repositories on macOS arm64. No live model calls. Separate controls cover SHA-256.",
+  "cli_sha256": "886c504e4da7e6f6263cda3646f1e14b5df9b56457f6fd327b81bc0b29edfd8d",
+  "study_manifest": "500d7607f60823e1c2701290ca093791ffd0325a68eda307e95829d800578cfa",
+  "object_format": "sha1",
+  "initial": {
+    "ready": 87,
+    "repair": 7,
+    "review": 2
+  },
+  "launches": 94,
+  "duplicates_refused": 94,
+  "ready": [
+    "01-live-clean",
+    "01-live-split",
+    "01-live-overlap",
+    "01-live-handoff",
+    "01-cost-clean",
+    "01-cost-split",
+    "01-cost-handoff",
+    "02-live-clean",
+    "02-live-split",
+    "02-live-overlap",
+    "02-live-handoff",
+    "02-cost-clean",
+    "02-cost-split",
+    "02-cost-overlap",
+    "02-cost-handoff",
+    "03-live-clean",
+    "03-live-split",
+    "03-live-overlap",
+    "03-live-handoff",
+    "03-cost-clean",
+    "03-cost-overlap",
+    "03-cost-handoff",
+    "04-live-clean",
+    "04-live-split",
+    "04-live-overlap",
+    "04-live-handoff",
+    "04-cost-clean",
+    "04-cost-split",
+    "04-cost-overlap",
+    "04-cost-handoff",
+    "05-live-clean",
+    "05-live-split",
+    "05-live-overlap",
+    "05-live-handoff",
+    "05-cost-clean",
+    "05-cost-split",
+    "05-cost-overlap",
+    "05-cost-handoff",
+    "06-live-clean",
+    "06-live-split",
+    "06-live-overlap",
+    "06-live-handoff",
+    "06-cost-clean",
+    "06-cost-split",
+    "06-cost-overlap",
+    "06-cost-handoff",
+    "07-live-clean",
+    "07-live-split",
+    "07-live-overlap",
+    "07-live-handoff",
+    "07-cost-clean",
+    "07-cost-split",
+    "07-cost-overlap",
+    "07-cost-handoff",
+    "08-live-clean",
+    "08-live-split",
+    "08-live-overlap",
+    "08-live-handoff",
+    "08-cost-clean",
+    "08-cost-split",
+    "08-cost-overlap",
+    "08-cost-handoff",
+    "09-live-clean",
+    "09-live-split",
+    "09-live-handoff",
+    "09-cost-clean",
+    "09-cost-split",
+    "09-cost-overlap",
+    "09-cost-handoff",
+    "10-live-clean",
+    "10-live-split",
+    "10-live-overlap",
+    "10-live-handoff",
+    "10-cost-clean",
+    "10-cost-handoff",
+    "11-live-clean",
+    "11-live-split",
+    "11-live-overlap",
+    "11-live-handoff",
+    "11-cost-clean",
+    "11-cost-handoff",
+    "12-live-clean",
+    "12-live-handoff",
+    "12-cost-clean",
+    "12-cost-split",
+    "12-cost-overlap",
+    "12-cost-handoff"
+  ],
+  "repair": [
+    {
+      "id": "01-cost-overlap",
+      "original": "draft_mismatch",
+      "initial_refusal": "draft_mismatch",
+      "initial_launches": 0,
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ],
+      "targets": [
+        {
+          "layer": "index",
+          "mode": "100644",
+          "oid": "c7f315263275ad18d07b1449859d76aab3104715",
+          "path": "panel.py"
+        }
+      ],
+      "backup_verified": true,
+      "task_preserved": true,
+      "launches_after": 1,
+      "duplicate": "dispatch_reserved",
+      "child_exit": 0,
+      "handoff_ok": true
+    },
+    {
+      "id": "03-cost-split",
+      "original": "draft_mismatch",
+      "initial_refusal": "draft_mismatch",
+      "initial_launches": 0,
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "notes.md"
+        }
+      ],
+      "targets": [
+        {
+          "layer": "index",
+          "mode": "100644",
+          "oid": "683af87b892d2ddb3343110a190cbdd608da95a1",
+          "path": "notes.md"
+        }
+      ],
+      "backup_verified": true,
+      "task_preserved": true,
+      "launches_after": 1,
+      "duplicate": "dispatch_reserved",
+      "child_exit": 0,
+      "handoff_ok": true
+    },
+    {
+      "id": "10-cost-split",
+      "original": "draft_mismatch",
+      "initial_refusal": "draft_mismatch",
+      "initial_launches": 0,
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "notes.md"
+        }
+      ],
+      "targets": [
+        {
+          "layer": "index",
+          "mode": "100644",
+          "oid": "683af87b892d2ddb3343110a190cbdd608da95a1",
+          "path": "notes.md"
+        }
+      ],
+      "backup_verified": true,
+      "task_preserved": true,
+      "launches_after": 1,
+      "duplicate": "dispatch_reserved",
+      "child_exit": 0,
+      "handoff_ok": true
+    },
+    {
+      "id": "10-cost-overlap",
+      "original": "draft_mismatch",
+      "initial_refusal": "draft_mismatch",
+      "initial_launches": 0,
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ],
+      "targets": [
+        {
+          "layer": "index",
+          "mode": "100644",
+          "oid": "c7f315263275ad18d07b1449859d76aab3104715",
+          "path": "panel.py"
+        }
+      ],
+      "backup_verified": true,
+      "task_preserved": true,
+      "launches_after": 1,
+      "duplicate": "dispatch_reserved",
+      "child_exit": 0,
+      "handoff_ok": true
+    },
+    {
+      "id": "11-cost-overlap",
+      "original": "draft_mismatch",
+      "initial_refusal": "draft_mismatch",
+      "initial_launches": 0,
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ],
+      "targets": [
+        {
+          "layer": "index",
+          "mode": "100644",
+          "oid": "c7f315263275ad18d07b1449859d76aab3104715",
+          "path": "panel.py"
+        }
+      ],
+      "backup_verified": true,
+      "task_preserved": true,
+      "launches_after": 1,
+      "duplicate": "dispatch_reserved",
+      "child_exit": 0,
+      "handoff_ok": true
+    },
+    {
+      "id": "12-live-split",
+      "original": "draft_mismatch",
+      "initial_refusal": "draft_mismatch",
+      "initial_launches": 0,
+      "issues": [
+        {
+          "layers": [
+            "index"
+          ],
+          "path": "notes.md"
+        }
+      ],
+      "targets": [
+        {
+          "layer": "index",
+          "mode": "100644",
+          "oid": "683af87b892d2ddb3343110a190cbdd608da95a1",
+          "path": "notes.md"
+        }
+      ],
+      "backup_verified": true,
+      "task_preserved": true,
+      "launches_after": 1,
+      "duplicate": "dispatch_reserved",
+      "child_exit": 0,
+      "handoff_ok": true
+    },
+    {
+      "id": "12-live-overlap",
+      "original": "draft_mismatch",
+      "initial_refusal": "draft_mismatch",
+      "initial_launches": 0,
+      "issues": [
+        {
+          "layers": [
+            "index",
+            "worktree"
+          ],
+          "path": "panel.py"
+        }
+      ],
+      "targets": [
+        {
+          "layer": "index",
+          "mode": "100644",
+          "oid": "353fe0481f92c7af1e93ca097514578e8394f7e5",
+          "path": "panel.py"
+        },
+        {
+          "layer": "worktree",
+          "mode": "100644",
+          "oid": "ef66151e9ac9fabf5ca30bd5c55f90131f642e6c",
+          "path": "panel.py"
+        }
+      ],
+      "backup_verified": true,
+      "task_preserved": true,
+      "launches_after": 1,
+      "duplicate": "dispatch_reserved",
+      "child_exit": 0,
+      "handoff_ok": true
+    }
+  ],
+  "review": [
+    {
+      "id": "09-live-overlap",
+      "original": "draft_in_commit",
+      "initial_refusal": "tree_mismatch",
+      "initial_launches": 0,
+      "issues": [
+        {
+          "layers": [
+            "commit",
+            "index"
+          ],
+          "path": "panel.py"
+        }
+      ],
+      "approved": false,
+      "reason_without_tree": "draft_in_commit"
+    },
+    {
+      "id": "11-cost-split",
+      "original": "draft_in_commit",
+      "initial_refusal": "tree_mismatch",
+      "initial_launches": 0,
+      "issues": [
+        {
+          "layers": [
+            "commit"
+          ],
+          "path": "notes.md"
+        }
+      ],
+      "approved": false,
+      "reason_without_tree": "draft_in_commit"
+    }
+  ]
+}
